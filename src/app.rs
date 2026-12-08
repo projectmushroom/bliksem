@@ -339,6 +339,38 @@ pub enum Input {
 }
 
 /// What the window has to do after a key.
+/// How the bar wants the window. Hyprland does the placing, so anywhere else each of these is a plain window.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Opens {
+    #[default]
+    Window,
+    /// Small and floating under the bolt, gone again when you look elsewhere.
+    Drawer,
+    /// A window on a workspace of its own.
+    Workspace,
+    Fullscreen,
+}
+
+impl Opens {
+    pub fn named(name: &str) -> Self {
+        match name {
+            "drawer" => Self::Drawer,
+            "workspace" => Self::Workspace,
+            "fullscreen" => Self::Fullscreen,
+            _ => Self::Window,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Drawer => "drawer",
+            Self::Workspace => "workspace",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Nothing,
@@ -379,6 +411,8 @@ pub struct App {
     /// Asks the window code to act: bring up the window, flip it, or quit.
     pub want_window: bool,
     pub flip_window: bool,
+    /// How the last `window` asked for it.
+    pub opens: Opens,
     pub want_quit: bool,
     media: Option<crate::media::Media>,
     /// Dev only: play this instead of asking DI, so the whole app can run with no key.
@@ -427,6 +461,7 @@ impl App {
             offline,
             want_window: false,
             flip_window: false,
+            opens: Opens::default(),
             want_quit: false,
             media: None,
             stream_override: None,
@@ -811,9 +846,13 @@ impl App {
             }
             Event::Ctl(command, mut stream) => {
                 use std::io::Write;
-                match command.as_str() {
+                let (word, how) = command.split_once(' ').unwrap_or((&command, ""));
+                match word {
                     "show" => self.want_window = true,
-                    "window" => self.flip_window = true,
+                    "window" => {
+                        self.flip_window = true;
+                        self.opens = Opens::named(how);
+                    }
                     "toggle" => self.toggle(),
                     "next" => self.hop(1),
                     "prev" => self.hop(-1),
@@ -1366,6 +1405,27 @@ mod tests {
         assert!(s.collapsed.contains("rest"));
         assert_eq!(s.slots, [Module::Vu, Module::Habits]);
         assert_eq!((s.key.as_str(), s.zoom, s.last_channel), ("k", 1.5, Some(36)));
+    }
+
+    #[test]
+    fn the_bar_says_how_the_window_opens() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let mut a = app();
+        let (mut bar, player) = UnixStream::pair().unwrap();
+        a.handle(Event::Ctl("window drawer".into(), player));
+        assert!(a.flip_window);
+        assert_eq!(a.opens, Opens::Drawer);
+        let mut reply = String::new();
+        bar.read_to_string(&mut reply).unwrap();
+        assert!(reply.contains("\"playing\""), "still answers with the status: {reply}");
+        a.handle(Event::Ctl("window".into(), UnixStream::pair().unwrap().1));
+        assert_eq!(a.opens, Opens::Window, "said nothing: a plain window, as before");
+        a.handle(Event::Ctl("window sideways".into(), UnixStream::pair().unwrap().1));
+        assert_eq!(a.opens, Opens::Window, "anything unknown is a plain window too");
+        for o in [Opens::Window, Opens::Drawer, Opens::Workspace, Opens::Fullscreen] {
+            assert_eq!(Opens::named(o.name()), o);
+        }
     }
 
     #[test]

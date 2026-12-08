@@ -1,6 +1,7 @@
 //! BLIKSEM: a DI.fm player on an amber CRT, one app for Mac and Linux.
 //!   bliksem                                  the player
 //!   bliksem toggle|next|prev|like|status|update|window|show|quit      drive the running player
+//!   bliksem window drawer|workspace|fullscreen    on Hyprland: small under the bar, on a workspace of its own, or fullscreen
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
 //!   bliksem --demo                           fake data and fake meters, never connects
@@ -27,7 +28,7 @@ mod screen;
 mod tray;
 mod update;
 
-use app::{App, Input, Outcome};
+use app::{App, Input, Opens, Outcome};
 use grid::*;
 use screen::Hits;
 use std::sync::Arc;
@@ -39,6 +40,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
+/// About 4:3 and small enough to sit under the bar. Checked with `--text --size 880x660`: every module still fits.
+const DRAWER: (f64, f64) = (880.0, 660.0);
 const BOOT_HOLD: f32 = 2.6;
 const BOOT_FADE: f32 = 0.9;
 
@@ -94,9 +97,16 @@ fn in_front(focused: bool) -> bool {
     if !cfg!(target_os = "linux") {
         return focused;
     }
-    match std::process::Command::new("hyprctl").args(["-j", "activewindow"]).output() {
-        Ok(o) if o.status.success() => is_ours(&String::from_utf8_lossy(&o.stdout)),
-        _ => focused,
+    // Nothing focused is `{}`, and anything else it prints is not an answer.
+    let active = log::tool("hyprctl", &["-j", "activewindow"]);
+    if active.starts_with('{') { is_ours(&active) } else { focused }
+}
+
+/// Tells Hyprland how the next window opens. Before the window exists, because a rule applies from its first frame.
+fn place(opens: Opens) {
+    if cfg!(target_os = "linux") {
+        let said = log::tool("hyprctl", &["eval", &format!("local mode, w, h = '{}', {}, {}\n{}", opens.name(), DRAWER.0, DRAWER.1, include_str!("place.lua"))]);
+        log::note("place", serde_json::json!({ "as": opens.name(), "said": said.trim() }));
     }
 }
 
@@ -177,6 +187,10 @@ struct Player {
     trace: bool,
     wants_window_at_start: bool,
     focused: bool,
+    /// How the window that is up was opened.
+    shown: Opens,
+    /// When the drawer last put itself away.
+    hid: Option<Instant>,
     /// Found at the start: once an update replaces the file, the system no longer gives its path back cleanly.
     exe: std::path::PathBuf,
     #[cfg(target_os = "macos")]
@@ -219,7 +233,10 @@ impl Player {
     }
 
     fn open_window(&mut self, el: &ActiveEventLoop) {
-        let attrs = Window::default_attributes().with_title(copy::APP).with_inner_size(LogicalSize::new(1224.0, 800.0)).with_min_inner_size(LogicalSize::new(960.0, 600.0));
+        self.shown = self.app.opens;
+        place(self.shown);
+        let (size, least) = if self.shown == Opens::Drawer { (DRAWER, (640.0, 480.0)) } else { ((1224.0, 800.0), (960.0, 600.0)) };
+        let attrs = Window::default_attributes().with_title(copy::APP).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -292,6 +309,10 @@ impl Player {
                 live.crt.queue.submit(Some(encoder.finish()));
             }
         }
+        // Makes Wayland hold the next redraw until the compositor wants a frame. Without it a window on a workspace nobody
+        // is looking at keeps presenting, Mesa's EGL runs out of buffers and waits for one forever, and that is this
+        // thread: the music plays on and nothing answers. Seen on Asahi, where wgpu runs on GL. `AutoNoVsync` doesn't help.
+        live.window.pre_present_notify();
         live.crt.queue.present(output);
         if painting.elapsed() > Duration::from_millis(200) {
             log::note("slow_frame", serde_json::json!({ "ms": painting.elapsed().as_millis() as u64 }));
@@ -348,7 +369,14 @@ impl ApplicationHandler for Player {
                     el.exit();
                 }
             }
-            WindowEvent::Focused(f) => self.focused = f,
+            WindowEvent::Focused(f) => {
+                self.focused = f;
+                // A drawer is only there while you use it.
+                if !f && self.shown == Opens::Drawer {
+                    self.live = None;
+                    self.hid = Some(Instant::now());
+                }
+            }
             WindowEvent::Resized(px) if px.width > 0 && px.height > 0 => {
                 let live = self.live.as_mut().unwrap();
                 live.config.width = px.width;
@@ -448,9 +476,14 @@ impl ApplicationHandler for Player {
                 if self.live.is_some() && in_front(self.focused) {
                     self.live = None;
                     self.focused = false;
-                } else {
+                } else if self.hid.is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                    // A window opened another way opens again the way now asked, and a drawer always where the click is.
+                    if self.app.opens != self.shown || self.shown == Opens::Drawer {
+                        self.live = None;
+                    }
                     self.app.want_window = true;
                 }
+                // Otherwise the click that asked is the one that took the drawer's focus: it has just put itself away.
             }
             if std::mem::take(&mut self.app.want_window) {
                 match &self.live {
@@ -495,6 +528,25 @@ fn warm_up(app: &mut App, t: f32) {
     }
 }
 
+/// What the launcher sees when a player is running and not answering.
+const STUCK: i32 = 75;
+
+/// Another player holds the lock, so this one must not start. That one is either still starting or stuck.
+fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
+    let until = Instant::now() + Duration::from_secs(3);
+    // Still starting: its window is on its way, so only wait until it answers. A timeout means stuck, and that is known already.
+    while why.kind() != std::io::ErrorKind::WouldBlock && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(250));
+        match ctl::send("status") {
+            Ok(_) => std::process::exit(0),
+            Err(e) => why = e,
+        }
+    }
+    log::note("not_answering", serde_json::json!({ "owner": owner, "why": why.to_string() }));
+    eprintln!("bliksem is running as pid {owner} and not answering: {why}");
+    std::process::exit(STUCK);
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("report") => return print!("{}", log::report()),
@@ -505,19 +557,29 @@ fn main() {
         }
         _ => {}
     }
-    // A word on its own drives the running player. `show` starts one if there isn't one.
+    // A word on its own drives the running player. `show` starts one if there isn't one, and so does no word at all.
     let word = std::env::args().nth(1).filter(|w| ctl::COMMANDS.contains(&w.as_str()));
-    if let Some(reply) = word.as_deref().and_then(ctl::send) {
-        print!("{reply}");
-        return;
-    }
+    let dev = ["--text", "--snap", "--play", "--bench", "--demo", "--import-check"].iter().any(|f| flag(f));
+    // `window` may say how: `window drawer`.
+    let how = std::env::args().nth(2).filter(|h| word.as_deref() == Some("window") && !h.starts_with('-'));
+    let ask = match (&word, &how) {
+        (Some(w), Some(h)) => Some(format!("{w} {h}")),
+        (Some(w), None) => Some(w.clone()),
+        (None, _) => (!dev).then(|| "show".to_string()),
+    };
+    let asked = match ask.as_deref().map(ctl::send) {
+        Some(Ok(reply)) => {
+            if word.is_some() {
+                print!("{reply}");
+            }
+            return; // already running
+        }
+        Some(Err(why)) => Some(why),
+        None => None,
+    };
     if word.as_deref().is_some_and(|w| w != "show" && w != "window") {
         eprintln!("bliksem is not running");
         std::process::exit(1);
-    }
-    let dev = ["--text", "--snap", "--play", "--bench", "--demo", "--import-check"].iter().any(|f| flag(f));
-    if !dev && word.is_none() && ctl::send("show").is_some() {
-        return; // already running: this just brought its window up
     }
 
     if flag("--import-check") {
@@ -574,11 +636,17 @@ fn main() {
     }
 
     let demo = flag("--demo");
+    // Before anything that plays: no answer above doesn't mean no player. Only the lock says so.
+    // The demo plays nothing and takes no lock.
+    if !demo && let Some(why) = asked && let Err(owner) = ctl::claim() {
+        defer_to(&owner, why);
+    }
     let el = EventLoop::new().expect("no event loop");
     // Wayland needs the display connection up front to create a surface.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
     let mut opened = if demo { App::demo() } else { App::open() };
     opened.stream_override = arg("--stream");
+    opened.opens = Opens::named(how.as_deref().unwrap_or_default());
     let mut player = Player {
         instance,
         live: None,
@@ -601,6 +669,8 @@ fn main() {
         trace: flag("--trace"),
         wants_window_at_start: true,
         focused: false,
+        shown: Opens::default(),
+        hid: None,
         exe: std::env::current_exe().expect("no path to myself"),
         #[cfg(target_os = "macos")]
         tray: None,

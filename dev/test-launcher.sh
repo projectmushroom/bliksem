@@ -20,6 +20,10 @@ run window; check "a dead player notifies" "$(noted)" yes; check "and fails" "$c
 check "and logs why" "$(cat "$t/state/bliksem.log")" boom
 grep -q 'exit 101' "$t/notes"; check "the note says how it died" "$?" 0
 
+player 'exit 75'
+run window; check "a stuck player notifies" "$(noted)" yes
+grep -q 'not answering' "$t/notes"; check "and says it is stuck, not dead" "$?" 0
+
 player 'exit 143'
 run window; check "being told to stop is not a failure" "$(noted)" no
 
