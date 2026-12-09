@@ -574,8 +574,10 @@ fn main() {
         None => None,
     };
     if word.as_deref().is_some_and(|w| w != "show" && w != "window") {
-        eprintln!("bliksem is not running");
-        std::process::exit(1);
+        // A timeout means something took the command and never answered it.
+        let stuck = asked.is_some_and(|why| why.kind() == std::io::ErrorKind::WouldBlock);
+        eprintln!("bliksem is {}", if stuck { "running and not answering" } else { "not running" });
+        std::process::exit(if stuck { STUCK } else { 1 });
     }
 
     if flag("--import-check") {

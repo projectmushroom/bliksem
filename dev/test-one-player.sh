@@ -24,6 +24,7 @@ kill -STOP "$first"
 check "opening a stuck player fails" "$([ $code != 0 ] && echo yes)" yes
 check "and starts nothing" "$(alive)" 1
 check "and the log names the stuck one" "$(grep -c "\"not_answering\".*\"owner\":\"$first\"" "$BLIKSEM_DATA/bliksem.log")" 1
+check "and any other word says it is stuck, not gone" "$("$B" status 2>&1 | grep -c "running and not answering")" 1
 kill -CONT "$first"; sleep 1
 check "it answers again once it can" "$(answers)" 1
 

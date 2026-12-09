@@ -839,7 +839,10 @@ impl App {
                     M::Toggle => self.toggle(),
                     M::Next => self.hop(1),
                     M::Previous => self.hop(-1),
-                    M::Raise => self.want_window = true,
+                    M::Raise => {
+                        self.want_window = true;
+                        self.opens = Opens::Window;
+                    }
                     M::Quit => self.want_quit = true,
                     _ => {}
                 }
@@ -848,7 +851,11 @@ impl App {
                 use std::io::Write;
                 let (word, how) = command.split_once(' ').unwrap_or((&command, ""));
                 match word {
-                    "show" => self.want_window = true,
+                    // Only the bar's click knows where a drawer belongs.
+                    "show" => {
+                        self.want_window = true;
+                        self.opens = Opens::Window;
+                    }
                     "window" => {
                         self.flip_window = true;
                         self.opens = Opens::named(how);
@@ -1419,6 +1426,9 @@ mod tests {
         let mut reply = String::new();
         bar.read_to_string(&mut reply).unwrap();
         assert!(reply.contains("\"playing\""), "still answers with the status: {reply}");
+        a.handle(Event::Ctl("show".into(), UnixStream::pair().unwrap().1));
+        assert_eq!(a.opens, Opens::Window, "opened from anywhere else: a window, not a drawer at the pointer");
+        a.handle(Event::Ctl("window drawer".into(), UnixStream::pair().unwrap().1));
         a.handle(Event::Ctl("window".into(), UnixStream::pair().unwrap().1));
         assert_eq!(a.opens, Opens::Window, "said nothing: a plain window, as before");
         a.handle(Event::Ctl("window sideways".into(), UnixStream::pair().unwrap().1));
