@@ -189,8 +189,6 @@ struct Player {
     focused: bool,
     /// How the window that is up was opened.
     shown: Opens,
-    /// When the drawer last put itself away.
-    hid: Option<Instant>,
     /// Found at the start: once an update replaces the file, the system no longer gives its path back cleanly.
     exe: std::path::PathBuf,
     #[cfg(target_os = "macos")]
@@ -374,7 +372,6 @@ impl ApplicationHandler for Player {
                 // A drawer is only there while you use it.
                 if !f && self.shown == Opens::Drawer {
                     self.live = None;
-                    self.hid = Some(Instant::now());
                 }
             }
             WindowEvent::Resized(px) if px.width > 0 && px.height > 0 => {
@@ -476,14 +473,13 @@ impl ApplicationHandler for Player {
                 if self.live.is_some() && in_front(self.focused) {
                     self.live = None;
                     self.focused = false;
-                } else if self.hid.is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                } else {
                     // A window opened another way opens again the way now asked, and a drawer always where the click is.
                     if self.app.opens != self.shown || self.shown == Opens::Drawer {
                         self.live = None;
                     }
                     self.app.want_window = true;
                 }
-                // Otherwise the click that asked is the one that took the drawer's focus: it has just put itself away.
             }
             if std::mem::take(&mut self.app.want_window) {
                 match &self.live {
@@ -670,7 +666,6 @@ fn main() {
         wants_window_at_start: true,
         focused: false,
         shown: Opens::default(),
-        hid: None,
         exe: std::env::current_exe().expect("no path to myself"),
         #[cfg(target_os = "macos")]
         tray: None,
