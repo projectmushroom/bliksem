@@ -1095,6 +1095,10 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         let clean = text.trim().to_string();
+        // A key is pasted whole, so it replaces the old one. An empty clipboard wipes nothing.
+        if self.focus == Focus::Key && !clean.is_empty() {
+            self.saved.key.clear();
+        }
         if let Some(f) = self.field() {
             f.push_str(&clean);
         }
@@ -1355,6 +1359,10 @@ mod tests {
         assert_eq!(a.saved.key, "abc123");
         a.input(Input::Text("\u{8}\u{7f}x".into()));
         assert_eq!(a.saved.key, "abc123x", "no house glyph from backspace");
+        a.paste("newkey\n");
+        assert_eq!(a.saved.key, "newkey", "a pasted key replaces the old one");
+        a.paste(" \n");
+        assert_eq!(a.saved.key, "newkey", "an empty clipboard wipes nothing");
     }
 
     #[test]

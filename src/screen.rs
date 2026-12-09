@@ -83,7 +83,8 @@ fn text_box(g: &mut Grid, hits: &mut Hits, x: usize, y: usize, w: usize, prompt:
     }
     let at = x + len(prompt);
     let room = (x + w).saturating_sub(at);
-    let shown = if secret { "*".repeat(len(text).min(8)) } else { text.to_string() };
+    // One star a character: capped, a long key took typing and backspace without a sign of either.
+    let shown = if secret { "*".repeat(len(text)) } else { text.to_string() };
     let end_w = if text.is_empty() { 0 } else { end.as_ref().map_or(0, |(l, _)| len(l)) };
     let room_text = room.saturating_sub(end_w + 1);
     if shown.is_empty() && !focused {
@@ -816,7 +817,7 @@ mod tests {
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         assert!(!g.text().contains("supersecret"));
-        assert!(g.text().contains("key> ********"));
+        assert!(g.text().contains(&format!("key> {}", "*".repeat(17))), "a star a character, so typing and backspace show\n{}", g.text());
     }
 
     #[test]
