@@ -10,12 +10,13 @@
   "entryPoints": {"barWidget": "BarWidget.qml"},
   "barWidget": {
     "displayName": "BLIKSEM",
-    "description": "Click opens the player. Middle click plays or stops. Scroll hops channels. Right click likes the track.",
+    "description": "Click opens the player: as a drawer under the bar, a window, a window on a workspace of its own, or fullscreen. Middle click plays or stops. Scroll hops channels. Right click likes the track.",
     "category": "Media",
     "allowMultiple": false,
     "defaultSection": "right",
-    "defaults": {"maxTitle": 20},
+    "defaults": {"maxTitle": 20, "opens": "drawer"},
     "schema": [
+      {"key": "opens", "type": "enum", "label": "Click opens", "options": ["drawer", "window", "workspace", "fullscreen"], "defaultValue": "drawer"},
       {"key": "maxTitle", "type": "integer", "label": "Longest track text", "min": 0, "max": 80, "step": 4, "defaultValue": 20}
     ]
   }

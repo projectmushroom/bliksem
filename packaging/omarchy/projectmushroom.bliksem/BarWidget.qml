@@ -57,9 +57,10 @@ BarWidget {
     }
   }
 
-  function run(word) {
+  function run(word, how) {
     // The player ships inside the plugin, where `omarchy plugin add` always puts it.
-    Quickshell.execDetached([Quickshell.env("HOME") + "/.config/omarchy/plugins/projectmushroom.bliksem/bin/bliksem", word])
+    var bin = Quickshell.env("HOME") + "/.config/omarchy/plugins/projectmushroom.bliksem/bin/bliksem"
+    Quickshell.execDetached(how ? [bin, word, how] : [bin, word])
   }
 
   implicitWidth: button.implicitWidth
@@ -81,7 +82,7 @@ BarWidget {
     onPressed: function(b) {
       if (b === Qt.MiddleButton) root.run("toggle")
       else if (b === Qt.RightButton) root.run("like")
-      else root.run("window")
+      else root.run("window", root.setting("opens", "drawer"))
     }
     onWheelMoved: function(delta) {
       root.run(delta > 0 ? "prev" : "next")

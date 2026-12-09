@@ -14,6 +14,8 @@ const HOW_TO_READ: &str = "\
 ## How to read this
 
 The log is JSON lines. A line that isn't JSON is stderr: a crash, or a message from a library.
+`pid` is the process that wrote the line. Only one player runs at a time: it holds a lock beside its socket.
+Under \"Player right now\", `no answer` with \"refused\" or \"no such file\" means not running. \"Temporarily unavailable\" means running and stuck.
 
 | Event | Meaning |
 |---|---|
@@ -28,7 +30,10 @@ The log is JSON lines. A line that isn't JSON is stderr: a crash, or a message f
 | `slow_frame` | One screen frame took over 200 ms. |
 | `user_mark` | The person ran `bliksem mark` because they heard something. Compare its time with the lines around it. |
 | `update_found`, `update_run` | Update check and update result. |
+| `not_answering` | Something tried to open the player while `owner` (a pid) held the lock and did not answer. `why` is \"temporarily unavailable\" when it took the command and went quiet for 2 seconds: its main thread is stuck. Nothing new was started. |
+| `ctl_failed` | The player could not open its socket, so the bar and the command line can't reach it. |
 | `focus` | The bar asked to bring the window up. `ok: false` means the Hyprland call failed. |
+| `place` | Hyprland was told how the window opens: `as` is drawer, window, workspace or fullscreen. `said` is its answer, `ok` when it took it. |
 
 `audio_health` fields, since the last one:
 - `xruns`: the output ran out of audio before the callback delivered more. These are audible. Many of them point at scheduling or too small a buffer.
@@ -53,7 +58,7 @@ pub fn path() -> PathBuf {
 }
 
 fn line(event: &str, fields: Value) -> String {
-    let mut v = json!({ "t": chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false), "event": event });
+    let mut v = json!({ "t": chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false), "pid": std::process::id(), "event": event });
     if let (Some(all), Value::Object(more)) = (v.as_object_mut(), fields) {
         all.extend(more);
     }
@@ -108,8 +113,8 @@ fn summary(lines: &[String]) -> String {
     format!("events: {events:?}\naudio problems added up: {health:?}\nnon-JSON lines (stderr): {other}\n")
 }
 
-/// Output of a system tool, or why there isn't any. Gives up after 5 seconds: a report must never hang.
-fn tool(name: &str, args: &[&str]) -> String {
+/// Output of a system tool, or why there isn't any. Gives up after 5 seconds: neither a report nor the player may hang on one.
+pub fn tool(name: &str, args: &[&str]) -> String {
     let Ok(mut child) = Command::new(name).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return "(not available)\n".into();
     };
@@ -118,7 +123,7 @@ fn tool(name: &str, args: &[&str]) -> String {
         if let Ok(Some(_)) = child.try_wait() {
             return child.wait_with_output().map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(5));
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -132,7 +137,7 @@ pub fn report() -> String {
     let lines: Vec<String> = old.lines().chain(now.lines()).map(String::from).collect();
     let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     let mut r = format!("# BLIKSEM report\n\nversion {} on {} {}\nlog: {}\n\n{HOW_TO_READ}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, path.display());
-    r += &format!("## Player right now\n\n```\n{}\n```\n\n", crate::ctl::send("status").unwrap_or("not running\n".into()).trim());
+    r += &format!("## Player right now\n\n```\n{}\n```\n\n", crate::ctl::send("status").unwrap_or_else(|e| format!("no answer: {e}")).trim());
     r += &format!("## Whole log, added up\n\n```\n{}```\n\n", summary(&lines));
     let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("sw_vers", &[]), ("system_profiler", &["SPAudioDataType"])]

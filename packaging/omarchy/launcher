@@ -25,5 +25,6 @@ mkdir -p "$state"
 code=$?
 case $code in
   0 | 130 | 143) ;; # finished, or someone asked it to stop
+  75) complain "player is running and not answering. fok. see $log" ;; # it never started a second one
   *) complain "player died (exit $code). fok. see $log" ;;
 esac

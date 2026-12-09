@@ -60,8 +60,9 @@ playing, obviously.
 **The bottom bay:** VU, waveform, spectrum, oscilloscope, vectorscope, last tracks, liked, heard and habits. `[<]` `[>]`
 swaps a module, `[x]` kills it, and anything you killed waits on the rail above the bay as `[+ NAME]`.
 
-**On the Omarchy bar:** click opens or hides the window, middle click plays or stops, scroll hops channels, right click
-likes the track.
+**On the Omarchy bar:** click opens or hides the player, middle click plays or stops, scroll hops channels, right click
+likes the track. It opens as a small drawer under the bolt that goes away when you look elsewhere. The bar's settings can
+make it a window, a window on a workspace of its own, or fullscreen instead.
 
 **From anywhere:** `bliksem toggle`, `next`, `prev`, `like`, `show`, `window`, `status`, `update`, `quit`. It also
 speaks MPRIS, so media keys and Omarchy's media widget just work.
