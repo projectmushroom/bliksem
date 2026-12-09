@@ -138,6 +138,8 @@ pub struct Saved {
     pub zoom: f32,
     #[serde(rename = "lastChannel")]
     pub last_channel: Option<i64>,
+    /// How the bar's click opens the window: a name `Opens` knows.
+    pub opens: String,
 }
 
 impl Default for Saved {
@@ -154,6 +156,8 @@ impl Default for Saved {
             key: String::new(),
             zoom: 1.0,
             last_channel: None,
+            // Only Hyprland can place a drawer. Anywhere else it would be a small window that hides itself.
+            opens: if cfg!(target_os = "linux") { "drawer" } else { "window" }.into(),
         }
     }
 }
@@ -323,6 +327,8 @@ pub enum Action {
     RemoveSlot(usize),
     ZoomIn,
     ZoomOut,
+    /// The next way for the bar's click to open the window.
+    NextOpens,
 }
 
 /// A key, with the window system taken out.
@@ -338,7 +344,6 @@ pub enum Input {
     Command(char),
 }
 
-/// What the window has to do after a key.
 /// How the bar wants the window. Hyprland does the placing, so anywhere else each of these is a plain window.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Opens {
@@ -369,8 +374,18 @@ impl Opens {
             Self::Fullscreen => "fullscreen",
         }
     }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Drawer => Self::Window,
+            Self::Window => Self::Workspace,
+            Self::Workspace => Self::Fullscreen,
+            Self::Fullscreen => Self::Drawer,
+        }
+    }
 }
 
+/// What the window has to do after a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Nothing,
@@ -693,6 +708,11 @@ impl App {
         }
     }
 
+    /// The bar's click opens the window the way set in the player, unless the click itself says how.
+    pub fn click_opens(&self, how: &str) -> Opens {
+        Opens::named(if how.is_empty() { &self.saved.opens } else { how })
+    }
+
     pub fn zoom_in(&mut self) {
         if let Some(z) = ZOOMS.iter().find(|z| **z > self.saved.zoom) {
             self.saved.zoom = *z;
@@ -858,7 +878,7 @@ impl App {
                     }
                     "window" => {
                         self.flip_window = true;
-                        self.opens = Opens::named(how);
+                        self.opens = self.click_opens(how);
                     }
                     "toggle" => self.toggle(),
                     "next" => self.hop(1),
@@ -1047,6 +1067,10 @@ impl App {
             Action::RemoveSlot(i) => self.remove_slot(i),
             Action::ZoomIn => self.zoom_in(),
             Action::ZoomOut => self.zoom_out(),
+            Action::NextOpens => {
+                self.saved.opens = self.click_opens("").next().name().into();
+                self.dirty = true;
+            }
         }
     }
 
@@ -1429,8 +1453,15 @@ mod tests {
         a.handle(Event::Ctl("show".into(), UnixStream::pair().unwrap().1));
         assert_eq!(a.opens, Opens::Window, "opened from anywhere else: a window, not a drawer at the pointer");
         a.handle(Event::Ctl("window drawer".into(), UnixStream::pair().unwrap().1));
+        a.saved.opens = "fullscreen".into();
         a.handle(Event::Ctl("window".into(), UnixStream::pair().unwrap().1));
-        assert_eq!(a.opens, Opens::Window, "said nothing: a plain window, as before");
+        assert_eq!(a.opens, Opens::Fullscreen, "said nothing: the way set in the player");
+        a.dirty = false;
+        a.act(Action::NextOpens);
+        assert_eq!((a.saved.opens.as_str(), a.dirty), ("drawer", true), "the button goes round and is saved");
+        a.saved.opens = "sideways".into();
+        a.act(Action::NextOpens);
+        assert_eq!(a.saved.opens, "workspace", "a name nobody knows counts as a plain window");
         a.handle(Event::Ctl("window sideways".into(), UnixStream::pair().unwrap().1));
         assert_eq!(a.opens, Opens::Window, "anything unknown is a plain window too");
         for o in [Opens::Window, Opens::Drawer, Opens::Workspace, Opens::Fullscreen] {

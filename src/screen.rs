@@ -601,8 +601,14 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     if let Some(label) = update.filter(|u| len(&left) + 1 + len(u) + 8 <= cols) {
         button(g, hits, len(&left) + 1, y, &label, BRIGHT, Some(BG), Action::Update);
     }
-    if cols >= len(&left) + update_w + len(&legend) + 10 {
-        g.put_on(cols - len(&legend) - 8, y, &legend, BG, Some(AMBER));
+    // How the bar's click opens the window. Only Hyprland can do any of it.
+    let opens = cfg!(target_os = "linux").then(|| format!("[ {} {} ]", copy::OPENS_AS, app.click_opens("").name().to_uppercase()));
+    let opens_w = opens.as_ref().map_or(0, |o| len(o) + 1);
+    if let Some(label) = opens.filter(|_| cols >= len(&left) + update_w + opens_w + 9) {
+        button(g, hits, cols - 8 - opens_w, y, &label, BG, Some(AMBER), Action::NextOpens);
+    }
+    if cols >= len(&left) + update_w + len(&legend) + opens_w + 10 {
+        g.put_on(cols - len(&legend) - opens_w - 8, y, &legend, BG, Some(AMBER));
     }
     if cols >= 8 {
         button(g, hits, cols - 8, y, "[-]", BG, Some(AMBER), Action::ZoomOut);
@@ -751,6 +757,11 @@ mod tests {
         assert!(rows[y].chars().skip(x).collect::<String>().starts_with("[ LIKE"), "{}", rows[y]);
         let (x, y) = cell_of(&hits, &Action::ZoomIn);
         assert!(rows[y].chars().skip(x).collect::<String>().starts_with("[+]"), "{}", rows[y]);
+        #[cfg(target_os = "linux")]
+        {
+            let (x, y) = cell_of(&hits, &Action::NextOpens);
+            assert!(rows[y].chars().skip(x).collect::<String>().starts_with("[ OPENS AS "), "{}", rows[y]);
+        }
 
         // The favourite button sits on top of the row's play action.
         let (x, y) = cell_of(&hits, &Action::ToggleFav(37));

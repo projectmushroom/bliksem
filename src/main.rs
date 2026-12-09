@@ -644,7 +644,9 @@ fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
     let mut opened = if demo { App::demo() } else { App::open() };
     opened.stream_override = arg("--stream");
-    opened.opens = Opens::named(how.as_deref().unwrap_or_default());
+    if word.as_deref() == Some("window") {
+        opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
+    }
     let mut player = Player {
         instance,
         live: None,
