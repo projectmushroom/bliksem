@@ -41,6 +41,7 @@ pub const VECTOR_SHORT: &str = "VECTOR";
 pub const NEW_VERSION: &str = "NEW SHIT";
 pub const UPDATING: &str = "[ UPDATING... ]";
 pub const UPDATE_FAILED: &str = "[ UPDATE FUCKED UP. RETRY ]";
+pub const OPENS_AS: &str = "OPENS AS";
 pub const HABITS: &str = "HABITS";
 pub const TOTAL: &str = "listened";
 pub const TRACKS: &str = "tracks";

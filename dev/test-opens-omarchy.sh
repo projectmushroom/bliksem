@@ -3,6 +3,7 @@
 # Own data folder and no key, so no sound. It opens windows and changes workspace for a few seconds, then puts you back.
 # Hands off while it runs: it checks where keyboard focus is. BLIKSEM_BIN picks the build. Over ssh, set the session up
 # first as dev/e2e-omarchy.sh does.
+# Start on a workspace that has a window: an empty one is already "a workspace of its own", and the checks after it go wrong.
 B=${BLIKSEM_BIN:-$(cd "$(dirname "$0")/.." && pwd)/target/release/bliksem}
 export BLIKSEM_DATA=$(mktemp -d); FAILED=0
 check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', wanted '$3'"; FAILED=1; fi; }
@@ -44,6 +45,6 @@ check "asked another way, it opens that way: fullscreen here" "$(win | cut -d' '
 "$B" window >/dev/null; sleep 1
 check "a click on it puts it away" "$(win)" 0
 "$B" window >/dev/null; sleep 2
-check "said nothing: a plain window, as before" "$(win | cut -d' ' -f1,2,4,5)" "1 False 0 $HOME_WS"
+check "said nothing: the way set in the player, a drawer until you change it" "$(win)" "1 True 880x660 0 $HOME_WS"
 check "hyprland took every placing" "$(grep '"place"' "$BLIKSEM_DATA/bliksem.log" | grep -vc '"said":"ok"')" 0
 [ $FAILED = 0 ] && echo "ALL GOOD"; exit $FAILED

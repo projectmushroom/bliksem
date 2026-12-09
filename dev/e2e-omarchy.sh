@@ -17,6 +17,8 @@ active() { hyprctl -j activewindow | python3 -c 'import json,sys;print(json.load
 current_ws() { hyprctl -j activeworkspace | python3 -c 'import json,sys;print(json.load(sys.stdin)["name"])'; }
 windows() { hyprctl -j clients | python3 -c 'import json,sys;print(sum(c["title"]=="BLIKSEM" for c in json.load(sys.stdin)))'; }
 bar_width() { omarchy-shell shell debugBarGeometry | python3 -c 'import json,sys;print(max([w["width"] for w in json.load(sys.stdin) if w["id"]=="projectmushroom.bliksem"] or [0]))'; }
+# The cleanup stops every player on the box, and a second one would also fight over the media keys.
+pgrep -x bliksem >/dev/null && { echo "a player is running. quit it first: this test stops every player when it ends."; rm -rf "$BLIKSEM_DATA"; exit 1; }
 cleanup() {
   "$B" quit >/dev/null 2>&1; sleep .5; pkill -x bliksem 2>/dev/null
   kill "${FAKE:-}" "${REC:-}" "${NEWS:-}" 2>/dev/null
@@ -59,14 +61,14 @@ check "still one player" "$(pgrep -xc bliksem)" 1
 WIN_WS=$(hyprctl -j clients | python3 -c 'import json,sys;print(next(c["workspace"]["name"] for c in json.load(sys.stdin) if c["title"]=="BLIKSEM"))')
 WAS_ON=$(current_ws)
 hyprctl eval "hl.dispatch(hl.dsp.focus({ workspace = '9' }))" >/dev/null; sleep 1
-"$B" window >/dev/null; sleep 2
+"$B" window window >/dev/null; sleep 2
 check "bar click switches to the app" "$(current_ws)" "$WIN_WS"
 hyprctl eval "hl.dispatch(hl.dsp.focus({ workspace = '$WAS_ON' }))" >/dev/null
 # Needs a seat with real keyboard focus, which a locked or lid-closed box doesn't have.
 if [ "$(active)" = BLIKSEM ]; then
-  "$B" window >/dev/null; sleep 2
+  "$B" window window >/dev/null; sleep 2
   check "bar click again hides it" "$(windows)" 0
-  "$B" window >/dev/null; sleep 3
+  "$B" window window >/dev/null; sleep 3
 else
   echo "skip  bar click again hides it: nothing can hold keyboard focus on this box"
 fi
