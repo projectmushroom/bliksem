@@ -182,7 +182,7 @@ fn apple_query(q: &str) -> Vec<AppleHit> {
 }
 
 /// A link the Music app opens on the Mac and a browser opens on Linux.
-fn music_link(url: &str) -> String {
+pub fn music_link(url: &str) -> String {
     if cfg!(target_os = "macos") { url.replacen("https://", "music://", 1) } else { url.to_string() }
 }
 

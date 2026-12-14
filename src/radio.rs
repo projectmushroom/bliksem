@@ -83,10 +83,74 @@ impl Cancel {
     }
 }
 
+#[derive(Default)]
+struct Replay {
+    available: AtomicU32,
+    delay: AtomicU32,
+}
+
+/// The callback owns the entire tape. Keep live audio at full precision and store
+/// only the rewind copy as stereo PCM16 (about 101 MiB at 44.1 kHz).
+struct Tape {
+    frames: Vec<[i16; 2]>,
+    head: usize,
+    used: usize,
+    delay: usize,
+    previous: (f32, f32),
+    fade: f32,
+}
+
+impl Tape {
+    fn new(rate: u32) -> Self {
+        Self {
+            frames: vec![[0; 2]; rate as usize * 600],
+            head: 0, used: 0, delay: 0, previous: (0.0, 0.0), fade: 0.0,
+        }
+    }
+
+    fn seek(&mut self, delay: usize, last: (f32, f32)) {
+        let delay = delay.min(self.used);
+        if delay != self.delay {
+            self.delay = delay;
+            self.previous = last;
+            self.fade = 1.0;
+        }
+    }
+
+    fn push(&mut self, live: (f32, f32), step: f32) -> (f32, f32) {
+        let n = self.frames.len();
+        let (l, r) = if self.delay == 0 {
+            live
+        } else {
+            let [l, r] = self.frames[(self.head + n - self.delay) % n];
+            (l as f32 / 32768.0, r as f32 / 32768.0)
+        };
+        self.frames[self.head] = [(live.0 * 32768.0) as i16, (live.1 * 32768.0) as i16];
+        self.head = (self.head + 1) % n;
+        self.used = (self.used + 1).min(n);
+        self.fade = (self.fade - step).max(0.0);
+        (l + (self.previous.0 - l) * self.fade, r + (self.previous.1 - r) * self.fade)
+    }
+}
+
 struct Shared {
+    volume: AtomicU32,
+    replay: Replay,
     state: Mutex<State>,
     frames: AtomicU64,
     rate: AtomicU32,
+}
+
+impl Shared {
+    fn new(volume: u32) -> Self {
+        Self {
+            volume: AtomicU32::new(volume),
+            replay: Replay::default(),
+            state: Mutex::new(State::Idle),
+            frames: AtomicU64::new(0),
+            rate: AtomicU32::new(44100),
+        }
+    }
 }
 
 pub struct Radio {
@@ -104,7 +168,7 @@ impl Radio {
             meter: Arc::default(),
             timing: Timing::default(),
             sink,
-            shared: Arc::new(Shared { state: Mutex::new(State::Idle), frames: AtomicU64::new(0), rate: AtomicU32::new(44100) }),
+            shared: Arc::new(Shared::new(100)),
             job: None,
             closing: None,
         }
@@ -117,6 +181,22 @@ impl Radio {
     /// Seconds of audio rendered since the last play.
     pub fn rendered(&self) -> f64 {
         self.shared.frames.load(Relaxed) as f64 / self.shared.rate.load(Relaxed) as f64
+    }
+
+    pub fn set_volume(&self, percent: u8) {
+        self.shared.volume.store(percent.min(100) as u32, Relaxed);
+    }
+
+    pub fn delay(&self) -> u32 {
+        self.shared.replay.delay.load(Relaxed)
+    }
+
+    pub fn available(&self) -> u32 {
+        self.shared.replay.available.load(Relaxed)
+    }
+
+    pub fn rewind(&self, seconds: u32) {
+        self.shared.replay.delay.store(seconds.min(self.available()), Relaxed);
     }
 
     pub fn play(&mut self, urls: Vec<String>) {
@@ -145,6 +225,9 @@ impl Radio {
         if let Some((cancel, handle)) = self.job.take() {
             cancel.fire();
             self.closing = Some(handle);
+            // The outgoing callback can still write its last few frames during the fade.
+            self.shared = Arc::new(Shared::new(self.shared.volume.load(Relaxed)));
+            self.meter = Arc::default();
         }
     }
 }
@@ -516,6 +599,7 @@ fn default_device_id() -> Option<String> {
 /// Runs inside the audio callback: no locks that can block, no allocation.
 struct Render {
     consumer: Consumer<f32>,
+    tape: Tape,
     flow: Arc<Flow>,
     shared: Arc<Shared>,
     meter: Arc<Meter>,
@@ -531,7 +615,9 @@ const FADE_SECS: f32 = 0.02;
 
 impl Render {
     fn new(consumer: Consumer<f32>, ctx: &Ctx, rate: u32) -> Self {
-        Self { consumer, flow: ctx.flow.clone(), shared: ctx.shared.clone(), meter: ctx.meter.clone(), blocks: Blocks::new(rate), rate, gain: 0.0, last: (0.0, 0.0), called: None }
+        ctx.shared.replay.available.store(0, Relaxed);
+        ctx.shared.replay.delay.store(0, Relaxed);
+        Self { consumer, tape: Tape::new(rate), flow: ctx.flow.clone(), shared: ctx.shared.clone(), meter: ctx.meter.clone(), blocks: Blocks::new(rate), rate, gain: 0.0, last: (0.0, 0.0), called: None }
     }
 
     fn fill(&mut self, out: &mut [f32], channels: usize) {
@@ -544,10 +630,14 @@ impl Render {
         }
         self.called = Some(now);
         let step = 1.0 / (self.rate as f32 * FADE_SECS);
+        let volume = self.shared.volume.load(Relaxed) as f32 / 100.0;
+        let replay = &self.shared.replay;
+        self.tape.seek(replay.delay.load(Relaxed) as usize * self.rate as usize, self.last);
         for frame in out.chunks_mut(channels) {
             if self.flow.started.load(Relaxed) {
                 if self.consumer.slots() >= 2 {
-                    self.last = (self.consumer.pop().unwrap_or(0.0), self.consumer.pop().unwrap_or(0.0));
+                    let live = (self.consumer.pop().unwrap_or(0.0), self.consumer.pop().unwrap_or(0.0));
+                    self.last = self.tape.push(live, step);
                     self.blocks.add(self.last.0, self.last.1, &self.meter);
                     self.shared.frames.fetch_add(1, Relaxed);
                     if self.last.0.abs() > 1.0 || self.last.1.abs() > 1.0 {
@@ -561,7 +651,8 @@ impl Render {
             }
             let closing = self.flow.closing.load(Relaxed);
             let up = self.flow.started.load(Relaxed) && !closing;
-            self.gain = if up { (self.gain + step).min(1.0) } else { (self.gain - step).max(0.0) };
+            let target = if up { volume } else { 0.0 };
+            self.gain += (target - self.gain).clamp(-step, step);
             if closing && self.gain == 0.0 {
                 self.flow.faded.store(true, Relaxed);
             }
@@ -574,6 +665,9 @@ impl Render {
                 }
                 [] => {}
             }
+        }
+        if !self.flow.closing.load(Relaxed) {
+            replay.available.store(self.tape.used as u32 / self.rate, Relaxed);
         }
     }
 }
@@ -742,7 +836,7 @@ mod tests {
 
     fn render_with_loud_audio() -> (Render, Producer<f32>, Arc<Flow>) {
         let (producer, consumer) = RingBuffer::new(44100 * 2);
-        let shared = Arc::new(Shared { state: Mutex::new(State::Idle), frames: AtomicU64::new(0), rate: AtomicU32::new(44100) });
+        let shared = Arc::new(Shared::new(100));
         let ctx = Ctx { cancel: Arc::default(), shared, meter: Arc::default(), timing: Timing::default(), sink: Sink::Silent, flow: Arc::default() };
         (Render::new(consumer, &ctx, 44100), producer, ctx.flow.clone())
     }
@@ -750,6 +844,37 @@ mod tests {
     /// The biggest jump between neighbouring samples. Full-scale audio jumping straight from silence would be 1.0.
     fn biggest_step(start: f32, out: &[f32]) -> f32 {
         out.chunks(2).fold((start, 0f32), |(last, big), f| (f[0], big.max((f[0] - last).abs()))).1
+    }
+
+    #[test]
+    fn replay_wraps_and_live_keeps_moving() {
+        let mut tape = Tape::new(1);
+        for _ in 0..601 {
+            tape.push((0.25, -0.5), 1.0);
+        }
+        tape.seek(999, (0.0, 0.0));
+        assert_eq!(tape.delay, 600);
+        assert_eq!(tape.push((0.5, 0.5), 1.0), (0.25, -0.5));
+        tape.seek(1, (0.0, 0.0));
+        assert_eq!(tape.push((0.1, 0.1), 1.0), (0.5, 0.5));
+        tape.seek(0, (0.0, 0.0));
+        assert_eq!(tape.push((1.1, -0.8), 1.0), (1.1, -0.8));
+    }
+
+    #[test]
+    fn output_volume_ramps_to_mute_without_stopping_the_tape() {
+        let (mut r, mut p, flow) = render_with_loud_audio();
+        for _ in 0..12000 { p.push(1.0).unwrap(); }
+        flow.started.store(true, Relaxed);
+        let mut buf = [0.0; 4000];
+        r.shared.volume.store(42, Relaxed);
+        r.fill(&mut buf, 2);
+        assert_eq!(buf[3999], 0.42);
+        r.shared.volume.store(0, Relaxed);
+        r.fill(&mut buf, 2);
+        assert!(biggest_step(0.42, &buf) < 0.01);
+        assert_eq!(buf[3999], 0.0);
+        assert_eq!(r.tape.used, 4000);
     }
 
     #[test]
@@ -923,6 +1048,25 @@ mod tests {
         assert_eq!(r.state(), State::Playing);
         assert!(r.rendered() > 11.0, "rendered {}", r.rendered());
         assert_eq!(server.connections(), 1, "one socket per play");
+    }
+
+    #[test]
+    fn replay_never_reconnects_or_survives_stop() {
+        let server = Fake::start(SERVE);
+        let mut r = radio();
+        r.set_volume(35);
+        r.play(vec![server.url.clone()]);
+        until("audio history", 5.0, || r.available() >= 1);
+        r.rewind(600);
+        assert!(r.delay() > 0 && r.delay() <= r.available());
+        until("live audio while replaying", 3.0, || r.available() >= 2);
+        r.rewind(0);
+        assert_eq!(r.delay(), 0);
+        assert_eq!(server.connections(), 1);
+        r.rewind(1);
+        r.stop();
+        assert_eq!((r.available(), r.delay()), (0, 0));
+        assert_eq!(r.shared.volume.load(Relaxed), 35);
     }
 
     #[test]

@@ -7,7 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-pub const COMMANDS: [&str; 9] = ["show", "window", "toggle", "next", "prev", "like", "status", "update", "quit"];
+pub const COMMANDS: [&str; 14] = ["show", "window", "toggle", "next", "prev", "like", "status", "update", "quit", "sleep", "volume", "rewind", "live", "alerts"];
+
+pub fn valid(word: &str, arg: &str) -> bool {
+    let max = match word {
+        "volume" => 100,
+        "sleep" => 1440,
+        "rewind" => 600,
+        "alerts" => return matches!(arg, "off" | "tracks" | "artists"),
+        _ => return false,
+    };
+    arg.len() <= 4 && arg.parse::<u32>().is_ok_and(|n| n <= max)
+}
 
 fn path() -> PathBuf {
     if std::env::var_os("BLIKSEM_DATA").is_none() {
@@ -22,6 +33,7 @@ fn path() -> PathBuf {
 pub fn send(command: &str) -> std::io::Result<String> {
     let mut s = UnixStream::connect(path())?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
+    s.set_write_timeout(Some(Duration::from_secs(5)))?;
     writeln!(s, "{command}")?;
     let mut reply = String::new();
     s.read_to_string(&mut reply)?;
@@ -72,11 +84,17 @@ pub fn serve(tx: Sender<Event>) {
         for stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let Ok(clone) = stream.try_clone() else { continue };
-            let mut line = String::new();
+            let mut line = Vec::new();
             // Local input, but still input: one short line, and only known words get through. `window` may say how.
-            let _ = BufReader::new(clone.take(32)).read_line(&mut line);
+            let mut reader = BufReader::new(clone);
+            if (&mut reader).take(32).read_until(b'\n', &mut line).is_err() { continue; }
+            if line.starts_with(b"import ") && !line.ends_with(b"\n") {
+                if reader.take(crate::library::LIMIT + 8).read_until(b'\n', &mut line).is_err() { continue; }
+            }
+            if !line.ends_with(b"\n") { continue; }
+            let Ok(line) = std::str::from_utf8(&line) else { continue };
             let command = line.trim();
-            if COMMANDS.contains(&command.split(' ').next().unwrap_or_default()) {
+            if command == "export" || command.starts_with("import ") || COMMANDS.contains(&command.split(' ').next().unwrap_or_default()) {
                 let _ = tx.send(Event::Ctl(command.to_string(), stream));
             }
         }
@@ -86,6 +104,16 @@ pub fn serve(tx: Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_numeric_controls() {
+        for (word, max) in [("volume", 100), ("rewind", 600), ("sleep", 1440)] {
+            assert!(valid(word, "0") && valid(word, &max.to_string()));
+            assert!(!valid(word, &(max + 1).to_string()));
+            assert!(!valid(word, "-1") && !valid(word, ""));
+        }
+        assert!(valid("alerts", "artists") && !valid("alerts", "random"));
+    }
 
     #[test]
     fn one_player_holds_the_lock_until_it_is_gone() {

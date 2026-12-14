@@ -13,7 +13,7 @@ if [ ! -f Bliksem.icns ]; then
   done
   iconutil -c icns "$T" -o Bliksem.icns
 fi
-cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
+cargo build --locked --release --target x86_64-apple-darwin --target aarch64-apple-darwin
 APP=target/BLIKSEM.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

@@ -4,6 +4,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(not(target_os = "macos"))]
 pub const PLUGIN: &str = "projectmushroom.bliksem";
 const MANIFEST: &str = "https://raw.githubusercontent.com/projectmushroom/omarchy-bliksem/main/manifest.json";
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -14,10 +15,14 @@ fn parts(v: &str) -> Option<Vec<u32>> {
 
 /// Server input: only a short plain version counts, because it ends up on screen and in a URL.
 pub fn newer(remote: &str, ours: &str) -> bool {
-    remote.len() <= 16 && matches!((parts(remote), parts(ours)), (Some(r), Some(o)) if r > o)
+    remote.len() <= 16 && remote.bytes().all(|b| b.is_ascii_digit() || b == b'.') && matches!((parts(remote), parts(ours)), (Some(r), Some(o)) if r > o)
 }
 
 fn latest() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("BLIKSEM_UPDATE_URL").is_none() {
+        return crate::mac_update::latest();
+    }
     let url = std::env::var("BLIKSEM_UPDATE_URL").unwrap_or(MANIFEST.into());
     let text = crate::di::text(&url).ok()?;
     let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
