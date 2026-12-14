@@ -232,6 +232,10 @@ fn wrap(s: &str, width: usize, max: usize) -> Vec<String> {
 
 /// Returns the art's place in cells when it fits.
 fn now_pane(g: &mut Grid, app: &App, hits: &mut Hits, x: usize, y: usize, cols: usize) -> Option<(usize, usize, usize, usize)> {
+    if let Some((id, label)) = &app.alert {
+        let start = if app.current.is_some() && cols >= ART_COLS + 20 { ART_COLS + 2 } else { 1 };
+        button(g, hits, x + start, y + 6, &clip(&format!("[ {label} ]"), cols.saturating_sub(start)), BG, Some(AMBER), Action::Play(*id));
+    }
     let Some(c) = &app.current else {
         g.put(x, y, &clip(&format!(" {}", copy::IDLE), cols), BRIGHT);
         return None;
@@ -256,6 +260,25 @@ fn now_pane(g: &mut Grid, app: &App, hits: &mut Hits, x: usize, y: usize, cols: 
         let liked = app.is_liked(t.id);
         let (text, fg, bg) = if liked { (copy::LIKED, BG, Some(AMBER)) } else { (copy::LIKE, AMBER, None) };
         button(g, hits, tx + 1 + len(label) + 2, y + 9, text, fg, bg, Action::Like);
+    }
+    let volume = format!("VOL {:3}", app.saved.volume);
+    g.put(tx + 1, y + 10, &clip(&volume, w.saturating_sub(1)), DIM);
+    let mut at = tx + 2 + len(&volume);
+    let mut control = |text: &str, action| {
+        if at + len(text) <= x + cols {
+            button(g, hits, at, y + 10, text, AMBER, None, action);
+            at += len(text) + 1;
+        }
+    };
+    control("[-]", Action::Volume(-5));
+    control("[+]", Action::Volume(5));
+    if app.radio.available() > 0 {
+        control(copy::REWIND, Action::Rewind(30));
+        if app.radio.delay() > 0 {
+            control(copy::LIVE, Action::Live);
+            let behind = format!(" -{}s", app.radio.delay());
+            g.put(tx + 1, y + 1, &clip(&behind, w.saturating_sub(1)), BRIGHT);
+        }
     }
     if app.status == copy::LOADING {
         let n = (app.started.elapsed().as_secs_f32() * 10.0) as usize % 21;
@@ -500,6 +523,9 @@ fn history(g: &mut Grid, app: &mut App, hits: &mut Hits, r: Rect) {
         g.put(r.x + room, y, &right, DIM);
         check(g, r.x + room + len(&right), y, app.is_liked(t.track_id));
         hits.click(r.x, y, r.w, Action::LikeHistory(t.track_id));
+        if r.w >= 16 && app.replay_offset(t.track_id).is_some() {
+            button(g, hits, r.x, y, "[BACK]", BRIGHT, None, Action::ReplayTrack(t.track_id));
+        }
     }
 }
 
@@ -560,7 +586,7 @@ fn habits(g: &mut Grid, app: &mut App, hits: &mut Hits, r: Rect) {
     let secs = |app: &App, key: &str| app.saved.seconds.get(key).copied().unwrap_or(0);
     let mut ranked: Vec<_> = app.saved.channels.iter().filter(|c| secs(app, &c.key) >= 60).cloned().collect();
     ranked.sort_by_key(|c| std::cmp::Reverse(secs(app, &c.key)));
-    let total: u64 = app.saved.seconds.values().sum();
+    let total: u64 = app.saved.seconds.values().copied().fold(0, u64::saturating_add);
     let most = ranked.first().map_or(1, |c| secs(app, &c.key)).max(1);
     let name_w = (r.w / 2).clamp(10, 22);
     let bar_w = r.w.saturating_sub(name_w + 9).max(1);
@@ -584,14 +610,41 @@ fn habits(g: &mut Grid, app: &mut App, hits: &mut Hits, r: Rect) {
     }
 }
 
+fn analysis(g: &mut Grid, app: &App, r: Rect, module: Module) {
+    if r.w < 3 || r.h == 0 { return; }
+    let meter = &app.radio.meter;
+    let (label, value, scale) = if module == Module::Bpm {
+        let levels = meter.recent(320);
+        let tempo = crate::meter::bpm(&levels);
+        (tempo.map(|v| format!("{v:.0} BPM")), tempo.map(|v| (v - 75.0) / 96.0), "75     120     171")
+    } else {
+        let phase = crate::meter::correlation(&meter.stereo(4096).0);
+        (phase.map(|v| format!("L/R {v:+.2}")), phase.map(|v| (v + 1.0) / 2.0), "-1      0       +1")
+    };
+    let y = r.y + r.h.saturating_sub(3) / 2;
+    let text = label.as_deref().unwrap_or("--");
+    g.put(r.x + r.w.saturating_sub(len(text))/2, y, &clip(text, r.w), BRIGHT);
+    if r.h >= 3 {
+        let w = r.w.min(len(scale));
+        let x = r.x + (r.w - w)/2;
+        g.put(x, y + 1, &"░".repeat(w), DIM);
+        if let Some(v) = value {
+            g.put(x + (v.clamp(0.0, 1.0) * (w - 1) as f32).round() as usize, y + 1, "█", BRIGHT);
+        }
+        if w == len(scale) { g.put(x, y + 2, scale, AMBER); }
+    }
+}
+
 fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     let cols = g.cols;
     let state = app.current.as_ref().map_or("idle".to_string(), |c| format!("{} {}", if app.playing() { "playing" } else { "stopped" }, c.key));
     let key = if app.key().is_empty() { copy::NO_KEY_SHORT } else { copy::PREMIUM };
-    let left = format!(" {state} │ {key} │ {} liked", app.saved.likes.len());
+    let mut left = format!(" {state} │ {key} │ {} liked", app.saved.likes.len());
+    let sleep = app.sleep_seconds().map_or_else(|| copy::SLEEP.into(), |s| format!("[{:02}:{:02} X]", s/60, s%60));
+    let alerts = format!("[ALERT {}]", app.saved.alerts.to_uppercase());
     let legend = copy::legend();
     g.put_on(0, y, &" ".repeat(cols), BG, Some(AMBER));
-    g.put_on(0, y, &clip(&left, cols), BG, Some(AMBER));
+
     // Inverted against the bar, so a new version is the one thing on it that stands out.
     let update = app.update.as_ref().map(|v| match (app.updating, app.update_failed) {
         (true, _) => copy::UPDATING.to_string(),
@@ -599,16 +652,28 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
         _ => format!("[ {} {v} ]", copy::NEW_VERSION),
     });
     let update_w = update.as_ref().map_or(0, |u| len(u) + 1);
+    let opens = cfg!(target_os = "linux").then(|| format!("[ {} {} ]", copy::OPENS_AS, app.click_opens("").name().to_uppercase()));
+    let opens_w = opens.as_ref().map_or(0, |o| len(o) + 1);
+    let controls = update_w + opens_w + len(&sleep) + len(&alerts) + 12;
+    if len(&left) + controls > cols {
+        left = clip(&format!(" {state}"), cols.saturating_sub(controls));
+    }
+    g.put_on(0, y, &left, BG, Some(AMBER));
     if let Some(label) = update.filter(|u| len(&left) + 1 + len(u) + 8 <= cols) {
         button(g, hits, len(&left) + 1, y, &label, BRIGHT, Some(BG), Action::Update);
     }
     // How the bar's click opens the window. Only Hyprland can do any of it.
-    let opens = cfg!(target_os = "linux").then(|| format!("[ {} {} ]", copy::OPENS_AS, app.click_opens("").name().to_uppercase()));
-    let opens_w = opens.as_ref().map_or(0, |o| len(o) + 1);
     if let Some(label) = opens.filter(|_| cols >= len(&left) + update_w + opens_w + 9) {
         button(g, hits, cols - 8 - opens_w, y, &label, BG, Some(AMBER), Action::NextOpens);
     }
-    if cols >= len(&left) + update_w + len(&legend) + opens_w + 10 {
+    let mut at = len(&left) + update_w + 1;
+    for (label, action) in [(&sleep, Action::Sleep), (&alerts, Action::Alerts)] {
+        if at + len(label) + opens_w + 9 <= cols {
+            button(g, hits, at, y, label, BG, Some(AMBER), action);
+            at += len(label) + 1;
+        }
+    }
+    if cols >= at + len(&legend) + opens_w + 9 {
         g.put_on(cols - len(&legend) - opens_w - 8, y, &legend, BG, Some(AMBER));
     }
     if cols >= 8 {
@@ -665,6 +730,7 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
             module_head(g, hits, x, now_box, w, *module, i, slots.len() > 1);
             let r = Rect { x: x + 1, y: now_box + 1, w: w - 2, h: bay - 2 };
             match module {
+                Module::Bpm | Module::Phase => analysis(g, app, r, *module),
                 Module::Vu => vu(g, app, r.x, r.y, r.w, r.h),
                 Module::Wave => {
                     let levels = app.radio.meter.recent(r.w * CELL_W / WAVE_STEP);
@@ -723,6 +789,19 @@ mod tests {
     }
 
     #[test]
+    fn listening_controls_are_clickable_with_the_drawer_open() {
+        let mut app = App::demo();
+        app.handle(crate::app::Event::OnAir(app.on_air.clone().into_iter().collect()));
+        let mut hits = Hits::default();
+        draw(&mut Grid::new(93, 38), &mut app, &mut hits);
+        for action in [Action::Volume(-5), Action::Volume(5), Action::Sleep, Action::Alerts] {
+            let (x, y) = cell_of(&hits, &action);
+            assert_eq!(hits.action_at(x, y), Some(&action));
+        }
+        assert!(hits.clicks.iter().any(|(r, a)| r.x > 36 && *a == Action::Play(38)));
+    }
+
+    #[test]
     fn screen_has_every_region_and_fits_the_grid() {
         let (g, ..) = drawn();
         let text = g.text();
@@ -737,7 +816,7 @@ mod tests {
     fn no_size_panics_with_any_module_showing() {
         let mut app = App::demo();
         app.saved.heard.push(crate::app::Heard { date: 1_700_000_000.0, channel: "Techno".into(), track_id: 1, artist: "A".into(), title: "T".into(), art: None });
-        for slots in [vec![Module::Vu, Module::Wave, Module::Last], vec![Module::Liked, Module::Heard, Module::Habits], vec![Module::Heard], vec![Module::Habits, Module::Vu], vec![Module::Spectrum, Module::Scope, Module::Wave, Module::Vector]] {
+        for slots in [vec![Module::Vu, Module::Wave, Module::Last], vec![Module::Liked, Module::Heard, Module::Habits], vec![Module::Heard], vec![Module::Bpm, Module::Phase], vec![Module::Habits, Module::Vu], vec![Module::Spectrum, Module::Scope, Module::Wave, Module::Vector]] {
             app.saved.slots = slots;
             for cols in 1..150 {
                 for rows in 1..60 {

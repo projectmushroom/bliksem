@@ -32,14 +32,18 @@ impl Tray {
         let track = app.now_track().map(|t| format!("{} - {}", t.artist(), t.title()));
         let top = app.top();
         let names: Vec<&str> = top.iter().map(|c| c.name.as_str()).collect();
-        let sign = format!("{track:?}|{}|{names:?}", app.playing());
+        let sign = format!("{track:?}|{}|{names:?}|{:?}", app.playing(), app.alert);
         if sign == self.last {
             return;
         }
         self.last = sign;
-        self.icon.set_title(Some(track.as_deref().unwrap_or("").chars().take(28).collect::<String>()));
+        let title = app.alert.as_ref().map_or_else(|| track.as_deref().unwrap_or(""), |(_, text)| text);
+        self.icon.set_title(Some(title.chars().take(28).collect::<String>()));
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::new(track.as_deref().unwrap_or(copy::IDLE), false, None));
+        if let Some((id, label)) = &app.alert {
+            let _ = menu.append(&MenuItem::with_id(format!("c:{id}"), label, true, None));
+        }
         let _ = menu.append(&MenuItem::with_id("toggle", if app.playing() { "Stop" } else { "Play" }, true, None));
         let _ = menu.append(&MenuItem::with_id("like", copy::LIKE, track.is_some(), None));
         let _ = menu.append(&PredefinedMenuItem::separator());

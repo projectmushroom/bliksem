@@ -12,7 +12,7 @@ use std::time::Instant;
 
 pub const ZOOMS: [f32; 5] = [1.0, 1.5, 2.0, 2.5, 3.0];
 pub const FAV_SECTION: &str = "favs";
-const HEARD_CAP: usize = 5000;
+pub const HEARD_CAP: usize = 5000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,9 +26,11 @@ pub enum Module {
     Liked,
     Heard,
     Habits,
+    Bpm,
+    Phase,
 }
 
-pub const MODULES: [Module; 9] = [Module::Vu, Module::Wave, Module::Spectrum, Module::Scope, Module::Vector, Module::Last, Module::Liked, Module::Heard, Module::Habits];
+pub const MODULES: [Module; 11] = [Module::Vu, Module::Wave, Module::Spectrum, Module::Scope, Module::Vector, Module::Last, Module::Liked, Module::Heard, Module::Habits, Module::Bpm, Module::Phase];
 
 impl Module {
     pub fn title(self) -> &'static str {
@@ -42,6 +44,8 @@ impl Module {
             Module::Liked => copy::LIKES,
             Module::Heard => copy::HEARD,
             Module::Habits => copy::HABITS,
+            Module::Bpm => copy::BPM,
+            Module::Phase => copy::PHASE,
         }
     }
     pub fn short(self) -> &'static str {
@@ -55,6 +59,8 @@ impl Module {
             Module::Liked => copy::LIKES_SHORT,
             Module::Heard => copy::HEARD_SHORT,
             Module::Habits => copy::HABITS,
+            Module::Bpm => copy::BPM,
+            Module::Phase => copy::PHASE,
         }
     }
     /// Meters stay narrow; lists share what is left.
@@ -140,6 +146,9 @@ pub struct Saved {
     pub last_channel: Option<i64>,
     /// How the bar's click opens the window: a name `Opens` knows.
     pub opens: String,
+    pub volume: u8,
+    pub alerts: String,
+    pub sources: crate::library::Sources,
 }
 
 impl Default for Saved {
@@ -154,6 +163,9 @@ impl Default for Saved {
             collapsed: HashSet::new(),
             slots: vec![Module::Vu, Module::Wave, Module::Last],
             key: String::new(),
+            volume: 100,
+            alerts: "tracks".into(),
+            sources: Default::default(),
             zoom: 1.0,
             last_channel: None,
             // Only Hyprland can place a drawer. Anywhere else it would be a small window that hides itself.
@@ -276,14 +288,18 @@ pub enum Event {
     OnAir(Vec<(i64, Track)>),
     History(i64, Vec<HistoryTrack>),
     Art(String, image::RgbImage),
-    Streams(i64, Result<Vec<String>, StreamError>),
+    Streams(i64, u64, Result<Vec<String>, StreamError>),
     Apple(i64, Option<String>),
     /// From the bar or the command line. The stream gets the reply.
     Ctl(String, std::os::unix::net::UnixStream),
     /// Media keys, the Omarchy bar, Control Center.
     Remote(souvlaki::MediaControlEvent),
+    #[cfg(target_os = "linux")]
+    TuneAlert(i64, i64),
     UpdateFound(String),
     UpdateDone(bool),
+    #[cfg(target_os = "macos")]
+    Prepared(crate::mac_update::Prepared),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +345,12 @@ pub enum Action {
     ZoomOut,
     /// The next way for the bar's click to open the window.
     NextOpens,
+    Volume(i8),
+    Sleep,
+    Alerts,
+    Rewind(u32),
+    Live,
+    ReplayTrack(i64),
 }
 
 /// A key, with the window system taken out.
@@ -416,6 +438,8 @@ pub struct App {
     pub update_failed: bool,
     /// The new version is in place: start it.
     pub want_restart: bool,
+    #[cfg(target_os = "macos")]
+    pub prepared: Option<crate::mac_update::Prepared>,
     pub scroll: HashMap<Scroll, usize>,
     /// Scroll the sidebar to the current channel on the next draw.
     pub reveal: bool,
@@ -440,6 +464,11 @@ pub struct App {
     pretend: bool,
     last_state: State,
     last_track: Option<i64>,
+    generation: u64,
+    pub alert: Option<(i64, String)>,
+    sleep_until: Option<f64>,
+    timeline: std::collections::VecDeque<(f64, Track)>,
+    listen: crate::scrobble::Listen,
     art_pending: HashSet<String>,
     ticks: u64,
     last_tick: Instant,
@@ -448,7 +477,9 @@ pub struct App {
 }
 
 impl App {
-    fn with(saved: Saved, radio: Radio, dir: Option<PathBuf>, offline: bool) -> Self {
+    fn with(mut saved: Saved, radio: Radio, dir: Option<PathBuf>, offline: bool) -> Self {
+        saved.volume = saved.volume.min(100);
+        radio.set_volume(saved.volume);
         let (tx, rx) = channel();
         let now = Instant::now();
         Self {
@@ -469,6 +500,8 @@ impl App {
             updating: false,
             update_failed: false,
             want_restart: false,
+            #[cfg(target_os = "macos")]
+            prepared: None,
             scroll: HashMap::new(),
             reveal: false,
             art: HashMap::new(),
@@ -487,6 +520,11 @@ impl App {
             pretend: false,
             last_state: State::Idle,
             last_track: None,
+            generation: 0,
+            alert: None,
+            sleep_until: None,
+            timeline: Default::default(),
+            listen: Default::default(),
             art_pending: HashSet::new(),
             ticks: 0,
             last_tick: now,
@@ -504,6 +542,7 @@ impl App {
         crate::log::note("start", serde_json::json!({ "version": crate::update::VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH }));
         app.bg(crate::update::watch);
         app.media = crate::media::Media::new(app.tx.clone());
+        if let Some(media) = &mut app.media { media.volume(app.saved.volume); }
         app.bg(|tx| {
             let channels = di::channels();
             if !channels.is_empty() {
@@ -555,6 +594,7 @@ impl App {
         app.saved.likes.push(Liked { id: 1002, artist: "Sample Name".into(), title: "Concrete (Dub)".into(), channel: "Techno".into(), date: 1_793_990_000.0, art: None, apple: Some("https://example.com".into()), apple_state: "found".into() });
         app.current = app.channel(36);
         app.pretend = true;
+        app.find_alert();
         // Drawn here, not a file: the binary is published, so it can't carry anyone's artwork.
         let art = image::RgbImage::from_fn(96, 96, |x, y| {
             let beam = 255u32.saturating_sub((x as i32 * 2 - y as i32 - 40).unsigned_abs() * 6);
@@ -586,6 +626,11 @@ impl App {
     }
 
     pub fn now_track(&self) -> Option<&Track> {
+        let delay = self.radio.delay();
+        if delay > 0 {
+            let at = self.radio.rendered() - f64::from(delay);
+            return self.timeline.iter().rev().find(|(start, _)| *start <= at).map(|(_, t)| t);
+        }
         self.current.as_ref().and_then(|c| self.on_air.get(&c.id))
     }
 
@@ -672,19 +717,30 @@ impl App {
         }
     }
 
+    /// Before 0.6 this was the update flow.
     /// On Omarchy the plugin updates itself and the app restarts into it. The Mac gets the release page: its app is a
     /// download you drag in, and replacing that underneath itself isn't worth it for one user.
+    /// The Mac now stages and verifies the download first, then swaps bundles at restart.
     pub fn start_update(&mut self) {
         let Some(version) = self.update.clone() else { return };
-        if cfg!(target_os = "macos") {
-            di::open_url(&format!("https://github.com/projectmushroom/bliksem/releases/tag/v{version}"));
-            return;
-        }
-        if self.updating {
+        if self.updating || self.want_restart || !crate::update::newer(&version, crate::update::VERSION) {
             return;
         }
         self.updating = true;
         self.update_failed = false;
+        #[cfg(target_os = "macos")]
+        self.bg(move |tx| {
+            let event = match crate::mac_update::Prepared::prepare(&version) {
+                Ok(ready) => Event::Prepared(ready),
+                Err(error) => {
+                    crate::log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
+                    di::open_url(&format!("https://github.com/projectmushroom/bliksem/releases/tag/v{version}"));
+                    Event::UpdateDone(false)
+                }
+            };
+            let _ = tx.send(event);
+        });
+        #[cfg(not(target_os = "macos"))]
         self.bg(|tx| {
             let result = std::process::Command::new("omarchy").args(["plugin", "update", crate::update::PLUGIN, "--yes"]).stdin(std::process::Stdio::null()).output();
             let ok = result.as_ref().is_ok_and(|o| o.status.success());
@@ -729,7 +785,15 @@ impl App {
 
     pub fn play(&mut self, c: &Channel) {
         crate::log::note("play", serde_json::json!({ "channel": c.key }));
+        self.radio.stop();
+        self.generation += 1;
+        let generation = self.generation;
+        self.wanted = false;
+        self.timeline.clear();
+        self.listen = Default::default();
+        self.last_state = State::Idle;
         self.current = Some(c.clone());
+        self.find_alert();
         self.last_track = None;
         self.history.clear();
         self.status = copy::LOADING.into();
@@ -737,7 +801,7 @@ impl App {
         self.dirty = true;
         self.reveal = true;
         if let Some(url) = self.stream_override.clone() {
-            self.handle(Event::Streams(c.id, Ok(vec![url])));
+            self.handle(Event::Streams(c.id, generation, Ok(vec![url])));
             return;
         }
         let key = self.key();
@@ -745,14 +809,19 @@ impl App {
             self.status = copy::NO_KEY.into();
             return;
         }
+        self.wanted = true;
         let (id, name) = (c.id, c.key.clone());
         self.bg(move |tx| {
-            let _ = tx.send(Event::Streams(id, di::stream_urls(&name, &key)));
+            let _ = tx.send(Event::Streams(id, generation, di::stream_urls(&name, &key)));
         });
     }
 
     /// Radio: stop drops the buffer, play reconnects live.
     pub fn stop(&mut self) {
+        self.generation += 1;
+        self.sleep_until = None;
+        self.last_state = State::Idle;
+        self.listen = Default::default();
         self.wanted = false;
         self.pretend = false;
         self.radio.stop();
@@ -781,9 +850,11 @@ impl App {
         self.dirty = true;
         if let Some(i) = self.saved.likes.iter().position(|l| l.id == id) {
             self.saved.likes.remove(i);
+            self.find_alert();
             return;
         }
         self.saved.likes.insert(0, Liked { id, artist: artist.into(), title: title.into(), channel: channel.into(), date: unix_now(), art, apple: None, apple_state: searching() });
+        self.find_alert();
         let (artist, title) = (artist.to_string(), title.to_string());
         self.bg(move |tx| {
             let url = di::apple_find(di::isrc(id), &artist, &title);
@@ -795,6 +866,79 @@ impl App {
         let (Some(t), Some(c)) = (self.now_track().cloned(), self.current.clone()) else { return };
         let art = self.now_art_path().map(String::from);
         self.toggle_like(t.id, t.artist(), t.title(), &c.name, art);
+    }
+
+    fn set_volume(&mut self, percent: u8) {
+        self.saved.volume = percent.min(100);
+        self.radio.set_volume(self.saved.volume);
+        if let Some(media) = &mut self.media { media.volume(self.saved.volume); }
+        self.dirty = true;
+    }
+
+    pub fn sleep_seconds(&self) -> Option<u32> {
+        self.sleep_until.map(|end| (end - unix_now()).ceil() as u32)
+    }
+
+    fn set_sleep(&mut self, minutes: u32) {
+        self.sleep_until = (minutes > 0).then(|| unix_now() + f64::from(minutes) * 60.0);
+    }
+
+    fn set_alerts(&mut self, mode: &str) {
+        self.saved.alerts = mode.into();
+        self.dirty = true;
+        self.find_alert();
+    }
+
+    fn find_alert(&mut self) {
+        let tracks = self.saved.alerts != "off" && !self.saved.likes.is_empty();
+        let artists = self.saved.alerts == "artists";
+        let ids: HashSet<_> = self.saved.likes.iter().map(|l| l.id).collect();
+        let names: HashSet<_> = self.saved.likes.iter().filter(|_| artists)
+            .map(|l| l.artist.trim().to_lowercase()).filter(|name| !name.is_empty()).collect();
+        let alert = self.saved.channels.iter()
+            .filter(|c| tracks && self.current.as_ref().is_none_or(|here| c.id != here.id))
+            .filter_map(|c| {
+                let t = self.on_air.get(&c.id)?;
+                let exact = ids.contains(&t.id);
+                if !exact && (!artists || !names.contains(&t.artist().trim().to_lowercase())) {
+                    return None;
+                }
+                let kind = if exact { "LIKED" } else { "ARTIST" };
+                Some((!exact, c.id, format!("{kind} on {}: {} - {}", c.name, t.artist(), t.title())))
+            })
+            .min_by_key(|(artist, id, _)| (*artist, *id))
+            .map(|(_, id, label)| (id, label));
+        #[cfg(target_os = "linux")]
+        if alert != self.alert && let Some((id, label)) = alert.clone() {
+            let track = self.on_air[&id].id;
+            self.bg(move |tx| {
+                let result = std::process::Command::new("notify-send")
+                    .args(["--expire-time=15000", "--action=tune=Tune in", "--", copy::APP, &label])
+                    .output();
+                if result.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "tune") {
+                    let _ = tx.send(Event::TuneAlert(id, track));
+                }
+            });
+        }
+        self.alert = alert;
+    }
+
+    pub fn replay_offset(&self, id: i64) -> Option<u32> {
+        let (start, _) = self.timeline.iter().rev().find(|(_, t)| t.id == id)?;
+        let offset = (self.radio.rendered() - start).floor() as u32;
+        (offset > 0 && offset <= self.radio.available()).then_some(offset)
+    }
+
+    fn record_live(&mut self) {
+        if !self.playing() { return; }
+        let Some(track) = self.current.as_ref().and_then(|c| self.on_air.get(&c.id)) else { return };
+        let at = self.radio.rendered();
+        if self.timeline.back().is_none_or(|(_, t)| t.id != track.id) {
+            self.timeline.push_back((if self.timeline.is_empty() { 0.0 } else { at }, track.clone()));
+        }
+        while self.timeline.get(1).is_some_and(|(start, _)| *start < at - 600.0) {
+            self.timeline.pop_front();
+        }
     }
 
     pub fn refresh(&mut self) {
@@ -813,6 +957,7 @@ impl App {
         match event {
             Event::Channels(c) => {
                 self.saved.channels = c;
+                self.find_alert();
                 self.dirty = true;
             }
             Event::Techno(t) => {
@@ -821,6 +966,8 @@ impl App {
             }
             Event::OnAir(now) => {
                 self.on_air = now.into_iter().collect();
+                self.find_alert();
+                self.record_live();
                 self.note_track();
             }
             Event::History(id, h) => {
@@ -837,13 +984,13 @@ impl App {
                 }
                 self.art.insert(url, Arc::new(image));
             }
-            Event::Streams(id, result) => {
-                if self.current.as_ref().is_none_or(|c| c.id != id) {
+            Event::Streams(id, generation, result) => {
+                if generation != self.generation || self.current.as_ref().is_none_or(|c| c.id != id) {
                     return; // hopped away while the playlist was loading
                 }
+                self.wanted = result.is_ok();
                 match result {
                     Ok(urls) => {
-                        self.wanted = true;
                         self.radio.play(urls);
                         self.refresh();
                     }
@@ -857,6 +1004,7 @@ impl App {
                     M::Play if !self.wanted => self.toggle(),
                     M::Pause | M::Stop => self.stop(),
                     M::Toggle => self.toggle(),
+                    M::SetVolume(v) if v.is_finite() => self.set_volume((v.clamp(0.0, 1.0) * 100.0).round() as u8),
                     M::Next => self.hop(1),
                     M::Previous => self.hop(-1),
                     M::Raise => {
@@ -884,15 +1032,46 @@ impl App {
                     "next" => self.hop(1),
                     "prev" => self.hop(-1),
                     "like" => self.like_current(),
+                    "export" | "import" => {
+                        if let Some(dir) = &self.dir {
+                            let reply = crate::library::transfer(&mut self.saved, dir, &command)
+                                .unwrap_or_else(|e| format!("error: {e}"));
+                            self.find_alert();
+                            self.bg(move |_| { let _ = writeln!(stream, "{reply}"); });
+                        }
+                        return;
+                    }
+                    "live" => self.radio.rewind(0),
+                    "sleep" | "volume" | "rewind" | "alerts" if crate::ctl::valid(word, how) => {
+                        let n = how.parse().unwrap_or_default();
+                        match word {
+                            "sleep" => self.set_sleep(n),
+                            "volume" => self.set_volume(n as u8),
+                            "rewind" => self.radio.rewind(n),
+                            _ => self.set_alerts(how),
+                        }
+                    }
                     "quit" => self.want_quit = true,
                     "update" => self.start_update(),
                     _ => {}
                 }
                 let _ = writeln!(stream, "{}", self.status_json());
             }
+            #[cfg(target_os = "linux")]
+            Event::TuneAlert(id, track) => {
+                if self.alert.as_ref().is_some_and(|(channel, _)| *channel == id)
+                    && self.on_air.get(&id).is_some_and(|t| t.id == track) {
+                    self.act(Action::Play(id));
+                }
+            }
             Event::UpdateFound(v) => {
                 crate::log::note("update_found", serde_json::json!({ "version": v }));
                 self.update = Some(v);
+            }
+            #[cfg(target_os = "macos")]
+            Event::Prepared(ready) => {
+                self.prepared = Some(ready);
+                self.handle(Event::UpdateDone(true));
             }
             Event::UpdateDone(ok) => {
                 self.updating = false;
@@ -914,6 +1093,12 @@ impl App {
         let t = self.now_track();
         serde_json::json!({
             "playing": self.playing(),
+            "volume": self.saved.volume,
+            "sleep_seconds": self.sleep_seconds(),
+            "rewind_seconds": self.radio.delay(),
+            "available_seconds": self.radio.available(),
+            "alerts": self.saved.alerts,
+            "alert": self.alert.as_ref().map(|(_, label)| label),
             "channel": self.current.as_ref().map(|c| c.name.clone()),
             "artist": t.map(|t| t.artist()),
             "title": t.map(|t| t.title()),
@@ -945,17 +1130,15 @@ impl App {
     /// Add the track to the heard log once, when it first shows up while playing.
     fn note_track(&mut self) {
         let (Some(t), Some(c)) = (self.now_track().cloned(), self.current.clone()) else { return };
-        if self.last_track == Some(t.id) {
+        if !self.playing() || self.last_track == Some(t.id) {
             return;
         }
         self.last_track = Some(t.id);
-        if self.playing() {
-            let art = self.now_art_path().map(String::from);
-            self.saved.heard.push(Heard { date: unix_now(), channel: c.name, track_id: t.id, artist: t.artist().into(), title: t.title().into(), art });
-            let excess = self.saved.heard.len().saturating_sub(HEARD_CAP);
-            self.saved.heard.drain(..excess);
-            self.dirty = true;
-        }
+        let art = self.now_art_path().map(String::from);
+        self.saved.heard.push(Heard { date: unix_now(), channel: c.name, track_id: t.id, artist: t.artist().into(), title: t.title().into(), art });
+        let excess = self.saved.heard.len().saturating_sub(HEARD_CAP);
+        self.saved.heard.drain(..excess);
+        self.dirty = true;
     }
 
     /// Radio state to words on the screen.
@@ -981,11 +1164,25 @@ impl App {
         if state != self.last_state {
             self.last_state = state;
             self.radio_changed(state);
+            self.record_live();
+            self.note_track();
         }
-        if self.last_tick.elapsed().as_secs_f32() >= 1.0 {
-            self.last_tick += std::time::Duration::from_secs(1);
+        if self.sleep_seconds() == Some(0) {
+            self.stop();
+        }
+        if self.last_tick.elapsed().as_secs() >= 1 {
+            let elapsed = self.last_tick.elapsed().as_secs();
+            self.last_tick += std::time::Duration::from_secs(elapsed);
             self.ticks += 1;
-            if state == State::Playing {
+            if self.last_state == State::Playing {
+                self.note_track();
+                if let Some(track) = self.now_track().cloned()
+                    && let Some(data) = self.listen.tick(&track, unix_now() as u64)
+                    && let Ok(token) = std::env::var("LISTENBRAINZ_TOKEN")
+                    && !token.trim().is_empty()
+                {
+                    self.bg(move |_| crate::scrobble::submit(token.trim(), data));
+                }
                 if let Some(c) = &self.current {
                     *self.saved.seconds.entry(c.key.clone()).or_insert(0) += 1;
                     self.dirty = true;
@@ -1039,6 +1236,16 @@ impl App {
             Action::SubmitKey => self.submit_key(),
             Action::Toggle => self.toggle(),
             Action::Like => self.like_current(),
+            Action::Volume(delta) => self.set_volume(self.saved.volume.saturating_add_signed(delta)),
+            Action::Sleep => self.set_sleep(if self.sleep_until.is_some() { 0 } else { 45 }),
+            Action::Alerts => self.set_alerts(match self.saved.alerts.as_str() {
+                "tracks" => "artists", "artists" => "off", _ => "tracks",
+            }),
+            Action::Rewind(seconds) => self.radio.rewind(self.radio.delay() + seconds),
+            Action::Live => self.radio.rewind(0),
+            Action::ReplayTrack(id) => {
+                if let Some(seconds) = self.replay_offset(id) { self.radio.rewind(seconds); }
+            }
             Action::LikeHistory(id) => {
                 if let Some(t) = self.history.iter().find(|t| t.track_id == id).cloned() {
                     let channel = self.current.as_ref().map(|c| c.name.clone()).unwrap_or_default();
@@ -1052,6 +1259,7 @@ impl App {
             }
             Action::Unlike(id) => {
                 self.saved.likes.retain(|l| l.id != id);
+                self.find_alert();
                 self.dirty = true;
             }
             Action::OpenApple(id) => {
@@ -1221,6 +1429,50 @@ mod tests {
     }
 
     #[test]
+    fn sleep_expires_once_and_cancels_pending_playlists() {
+        let mut a = app();
+        a.play(&a.channel(1).unwrap());
+        let generation = a.generation;
+        a.act(Action::Sleep);
+        assert!(matches!(a.sleep_seconds(), Some(2699..=2700)));
+        a.act(Action::Sleep);
+        assert_eq!(a.sleep_seconds(), None);
+        a.sleep_until = Some(0.0);
+        a.update();
+        assert_eq!(a.sleep_seconds(), None);
+        assert!(!a.wanted);
+        a.handle(Event::Streams(1, generation, Ok(vec!["http://127.0.0.1:9".into()])));
+        assert_eq!(a.radio.state(), State::Idle);
+    }
+
+    #[test]
+    fn alerts_prefer_tracks_ignore_here_and_clear_when_the_song_ends() {
+        let mut a = app();
+        a.current = a.channel(1);
+        a.toggle_like(7, "Artist", "Song", "Techno", None);
+        a.handle(Event::OnAir(vec![(1, Track::new(7, "Artist", "Song")), (2, Track::new(8, "artist", "Other"))]));
+        assert!(a.alert.is_none());
+        a.act(Action::Alerts);
+        assert_eq!(a.alert.as_ref().unwrap().0, 2);
+        a.handle(Event::OnAir(vec![(2, Track::new(8, "artist", "Other")), (4, Track::new(7, "Artist", "Song"))]));
+        assert_eq!(a.alert.as_ref().unwrap().0, 4);
+        a.handle(Event::OnAir(vec![]));
+        assert!(a.alert.is_none());
+    }
+
+    #[test]
+    fn volume_defaults_to_full_and_is_shared_with_media_keys() {
+        let mut a = app();
+        assert_eq!(a.saved.volume, 100);
+        a.handle(Event::Remote(souvlaki::MediaControlEvent::SetVolume(0.43)));
+        assert_eq!(a.saved.volume, 43);
+        a.act(Action::Volume(-50));
+        assert_eq!(a.status_json()["volume"], 0);
+        a.handle(Event::Remote(souvlaki::MediaControlEvent::SetVolume(2.0)));
+        assert_eq!(a.saved.volume, 100);
+    }
+
+    #[test]
     fn sections_pin_favourites_and_sort_the_rest() {
         let mut a = app();
         a.toggle_fav(2);
@@ -1315,9 +1567,9 @@ mod tests {
     fn a_late_playlist_for_another_channel_is_ignored() {
         let mut a = app();
         a.current = a.channel(2);
-        a.handle(Event::Streams(1, Ok(vec!["http://127.0.0.1:9/x".into()])));
+        a.handle(Event::Streams(1, 0, Ok(vec!["http://127.0.0.1:9/x".into()])));
         assert_eq!(a.radio.state(), State::Idle, "hopped away, so it must not start");
-        a.handle(Event::Streams(2, Err(StreamError::BadKey)));
+        a.handle(Event::Streams(2, 0, Err(StreamError::BadKey)));
         assert_eq!(a.status, copy::BAD_KEY);
     }
 

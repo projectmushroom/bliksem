@@ -34,7 +34,7 @@ no Rust. Update with `omarchy plugin update projectmushroom.bliksem`, or just cl
 when it shows up. Remove with `omarchy plugin remove projectmushroom.bliksem`.
 
 That repo holds the plugin and prebuilt players for x86_64 and aarch64; `dev/publish-plugin.sh` builds each natively and
-fills it from this one. To build from source instead, needing Rust and this private repo, run
+fills it from this one. To build from source instead, needing Rust and this repo, run
 `packaging/omarchy/install.sh`.
 
 **Mac:** take the DMG from Releases. It is ad-hoc signed, so macOS will moan. After dragging it to Applications run
@@ -57,7 +57,7 @@ likes and habits. To build it yourself: `packaging/mac/build.sh`.
 `Ctrl` on Linux, because `Super` belongs to Hyprland. Everything is clickable too. Closing the window leaves the music
 playing, obviously.
 
-**The bottom bay:** VU, waveform, spectrum, oscilloscope, vectorscope, last tracks, liked, heard and habits. `[<]` `[>]`
+**The bottom bay:** VU, waveform, spectrum, oscilloscope, vectorscope, BPM, phase, last tracks, liked, heard and habits. `[<]` `[>]`
 swaps a module, `[x]` kills it, and anything you killed waits on the rail above the bay as `[+ NAME]`.
 
 **On the Omarchy bar:** click opens or hides the player, middle click plays or stops, scroll hops channels, right click
@@ -66,6 +66,46 @@ on the player's status bar to make it a window, a window on a workspace of its o
 
 **From anywhere:** `bliksem toggle`, `next`, `prev`, `like`, `show`, `window`, `status`, `update`, `quit`. It also
 speaks MPRIS, so media keys and Omarchy's media widget just work.
+
+## Listening controls
+
+| Control | What happens |
+|---|---|
+| `bliksem volume 65` | Sets player volume from 0 to 100. The VOL buttons move by five. Linux also accepts MPRIS volume changes. |
+| `bliksem sleep 45` | Stops playback after 45 minutes. Pick 1–1440 minutes or use 0 to cancel. Click the countdown to cancel. |
+| `bliksem alerts tracks` | Shows a liked song playing elsewhere. Click the banner, Mac menu entry or Linux notification action to tune in. |
+| `bliksem alerts artists` | Also matches artists from liked songs. The status button cycles through tracks, artists and off. |
+| `bliksem rewind 90` | Plays from 90 seconds behind live, up to the available ten minutes. Each click on `[-30s]` moves back another 30 seconds. |
+| `bliksem live` | Jumps to the live stream. The stream stays connected throughout replay. |
+
+The rewind buffer lives in RAM and uses about 101 MiB when full at 44.1 kHz. Stopping, changing channels or reopening
+the audio output clears it. Click `[BACK]` beside a recent track to replay it from when the player first saw it.
+DI metadata refreshes every 15 seconds, so the start can be approximate.
+
+BPM estimates the tempo from recent volume changes. Give it at least five seconds of beats.
+PHASE measures stereo correlation from −1 (opposite) through 0 (uncorrelated) to +1 (matching).
+A dash means there is too little signal for a reading.
+
+**ListenBrainz** is off by default. Launch the player with `LISTENBRAINZ_TOKEN` set in its environment to opt in.
+After four minutes of playback on one track, BLIKSEM submits the artist, title, listen timestamp and player/service names.
+Get a token from [ListenBrainz settings](https://listenbrainz.org/settings/). The player logs success or failure.
+It skips old history and makes one submission attempt per qualifying listen.
+
+## Take your likes with you
+
+With 0.6 or later on both machines, run these from the first machine. Replace `other-machine` with its SSH hostname.
+
+```sh
+bliksem export | ssh other-machine 'bliksem import'
+ssh other-machine 'bliksem export' | bliksem import
+```
+
+This works while playing or stopped. The JSON includes likes, the latest 5,000 listens and listening time per channel.
+Your DI key, ListenBrainz token and settings stay local. Keep exports private because they contain listening history.
+Import merges likes by track ID and keeps a separate counter for each device. Repeating a transfer adds no duplicate
+time. Removing a like on one device leaves it on the other, so importing from there can bring it back.
+Use the export commands to move data between independent installations. Copying a whole state file also copies its device ID.
+On Mac the executable inside the app is `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem`.
 
 ## Develop
 
@@ -79,9 +119,26 @@ cargo run -- --bench 10            # frame cost with no screen
 dev/e2e-omarchy.sh                 # the full chain on Omarchy with no key and no sound, see the script
 dev/test-launcher.sh               # the script the bar runs: right player, notification when it dies
 dev/audio-glitches.sh              # counts clicks in a recording of any build
+cargo build && dev/test-library.sh # round trip between isolated libraries, add --live for a window
+dev/hidden-cpu.sh                  # Omarchy release build, closed drawer, 30 seconds of silent MP3 playback
 ```
 
 Use plain `cargo test`, not `--release`: release wraps integer overflow and hides the crashes.
+
+## Releases
+
+Pull requests and main builds run tests on Mac and both Linux architectures. To build a local universal DMG,
+run `packaging/mac/dmg.sh 0.6.0` with the version in Cargo.toml. The script tests the updater against that image.
+
+Pushing a matching `vX.Y.Z` tag runs the same checks, builds the universal DMG and both native Omarchy players,
+then publishes the DMG and plugin archive on GitHub. `packaging/mac/release.sh X.Y.Z` creates and pushes that tag.
+Set the Actions secret `OMARCHY_PLUGIN_TOKEN` with contents write access to `projectmushroom/omarchy-bliksem`
+to publish the plugin repository too. Without it, use the release archive or `dev/publish-plugin.sh` for that step.
+
+From 0.6, the Mac update button fetches the GitHub release, checks its SHA-256 digest and validates the app bundle.
+It swaps the installed app with the staged copy and restarts. A failed exec restores the old app. A successful update
+leaves the previous bundle in a hidden `.BLIKSEM-backup.*` directory beside the app. If staging fails, the release page
+opens for manual installation. Builds remain ad-hoc signed.
 
 ## When something goes wrong
 

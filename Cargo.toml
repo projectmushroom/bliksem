@@ -1,6 +1,6 @@
 [package]
 name = "bliksem"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
@@ -20,6 +20,7 @@ wgpu = "30.0.1"
 winit = "0.30.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 plist = "1"
 tray-icon = "0.26.1"
 

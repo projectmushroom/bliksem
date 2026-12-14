@@ -27,6 +27,13 @@ impl Media {
         Some(Self { controls, last: None })
     }
 
+    pub fn volume(&mut self, percent: u8) {
+        #[cfg(target_os = "linux")]
+        let _ = self.controls.set_volume(f64::from(percent) / 100.0);
+        #[cfg(not(target_os = "linux"))]
+        let _ = percent;
+    }
+
     /// Only talks to the system when something changed: this is called every frame.
     pub fn update(&mut self, now: Now) {
         if self.last.as_ref() == Some(&now) {

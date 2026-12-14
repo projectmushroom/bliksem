@@ -19,10 +19,14 @@ mod crt;
 mod ctl;
 mod di;
 mod grid;
+mod library;
 mod log;
+#[cfg(target_os = "macos")]
+mod mac_update;
 mod media;
 mod meter;
 mod radio;
+mod scrobble;
 mod screen;
 #[cfg(target_os = "macos")]
 mod tray;
@@ -327,15 +331,30 @@ impl Player {
     fn restart(&mut self) {
         use std::os::unix::process::CommandExt;
         self.app.save();
+        #[cfg(target_os = "macos")]
+        let Some(mut prepared) = self.app.prepared.take() else { return };
+        #[cfg(target_os = "macos")]
+        if let Err(error) = prepared.exchange() {
+            log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
+            self.app.update_failed = true;
+            return;
+        }
         self.app.radio.stop();
         std::thread::sleep(Duration::from_millis(300)); // lets the sound fade out
         let error = std::process::Command::new(&self.exe).args(std::env::args().skip(1)).exec();
+        #[cfg(target_os = "macos")]
+        if let Err(rollback) = prepared.exchange() {
+            log::note("update_run", serde_json::json!({ "ok": false, "said": format!("rollback failed: {rollback}") }));
+        }
         log::note("update_run", serde_json::json!({ "ok": false, "said": format!("restart failed: {error}") }));
         self.app.update_failed = true;
     }
 
     /// Smooth while anything moves, near idle when nothing does.
     fn frame_gap(&self) -> Duration {
+        if self.live.is_none() {
+            return Duration::from_millis(200);
+        }
         let moving = self.start.elapsed().as_secs_f32() < BOOT_HOLD + BOOT_FADE || self.app.playing() || self.app.status == copy::LOADING || self.app.needle.l > 0.001 || self.app.needle.peak_l > 0.001;
         Duration::from_millis(if moving { 50 } else { 250 })
     }
@@ -545,6 +564,13 @@ fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some(word @ ("export" | "import")) => match library::run(word) {
+            Ok(reply) => return println!("{reply}"),
+            Err(e) => {
+                eprintln!("bliksem {word}: {e}");
+                std::process::exit(1);
+            }
+        },
         Some("report") => return print!("{}", log::report()),
         Some("mark") => {
             let what = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
@@ -557,7 +583,13 @@ fn main() {
     let word = std::env::args().nth(1).filter(|w| ctl::COMMANDS.contains(&w.as_str()));
     let dev = ["--text", "--snap", "--play", "--bench", "--demo", "--import-check"].iter().any(|f| flag(f));
     // `window` may say how: `window drawer`.
-    let how = std::env::args().nth(2).filter(|h| word.as_deref() == Some("window") && !h.starts_with('-'));
+    let how = std::env::args().nth(2).filter(|h| !h.starts_with('-'));
+    if let Some(w @ ("sleep" | "volume" | "rewind" | "alerts")) = word.as_deref() {
+        if std::env::args().len() != 3 || !ctl::valid(w, how.as_deref().unwrap_or("")) {
+            eprintln!("usage: bliksem sleep 0..1440 | volume 0..100 | rewind 0..600 | alerts off|tracks|artists");
+            std::process::exit(2);
+        }
+    }
     let ask = match (&word, &how) {
         (Some(w), Some(h)) => Some(format!("{w} {h}")),
         (Some(w), None) => Some(w.clone()),
@@ -589,6 +621,7 @@ fn main() {
         let size = size_arg();
         let (cols, rows) = grid_size(size, num("--zoom", 1.0));
         let mut app = App::demo();
+        slots_arg(&mut app);
         warm_up(&mut app, num("--t", 1.0));
         let mut g = Grid::new(cols, rows);
         screen::draw(&mut g, &mut app, &mut Hits::default());

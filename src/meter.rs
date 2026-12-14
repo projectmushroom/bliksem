@@ -415,3 +415,59 @@ mod tests {
         assert!(needle.peak_l >= high, "peak hangs");
     }
 }
+
+/// Estimate the strongest repeating attack between 75 and 171 BPM.
+pub fn bpm(levels: &[f32]) -> Option<f32> {
+    if levels.len() < 100 { return None; }
+    let attacks: Vec<_> = levels.windows(2).map(|p| (p[1] - p[0]).max(0.0)).collect();
+    let mean = attacks.iter().sum::<f32>() / attacks.len() as f32;
+    let score = |lag: usize| {
+        let (mut cross, mut a, mut b) = (0.0, 0.0, 0.0);
+        for (&x, &y) in attacks.iter().zip(&attacks[lag..]) {
+            let (x, y) = (x - mean, y - mean);
+            cross += x * y;
+            a += x * x;
+            b += y * y;
+        }
+        cross / (a * b).sqrt().max(1e-6)
+    };
+    let (lag, strength) = (7..=16).rev().map(|i| (i, score(i))).max_by(|a,b| a.1.total_cmp(&b.1))?;
+    if strength < 0.3 { return None; }
+    // A longer baseline reduces the rounding error of 50 ms blocks.
+    let mut period = lag as f32;
+    for beats in 2..=5 {
+        let centre = (period * beats as f32).round() as usize;
+        let (n, peak) = (centre-1..=centre+1).map(|i| (i, score(i))).max_by(|a,b| a.1.total_cmp(&b.1))?;
+        if peak >= 0.3 { period = n as f32 / beats as f32; }
+    }
+    Some(1200.0 / period)
+}
+
+/// Normalized L/R correlation. Silence has no phase.
+pub fn correlation(samples: &[(f32, f32)]) -> Option<f32> {
+    let (mut ll, mut rr, mut lr) = (0.0, 0.0, 0.0);
+    for &(l, r) in samples {
+        ll += l*l;
+        rr += r*r;
+        lr += l*r;
+    }
+    let norm = (ll * rr).sqrt();
+    (norm > 1e-8).then(|| (lr / norm).clamp(-1.0, 1.0))
+}
+
+#[cfg(test)]
+mod analysis_tests {
+    use super::*;
+    #[test]
+    fn tempo_needs_a_beat_and_phase_needs_two_channels() {
+        for tempo in [90.0, 120.0, 130.0, 150.0] {
+            let pulses: Vec<_> = (0..320).map(|i| if (i as f32 * tempo) % 1200.0 < tempo { 1.0 } else { 0.0 }).collect();
+            assert!((bpm(&pulses).unwrap() - tempo).abs() < 2.0);
+        }
+        assert_eq!(bpm(&[0.0; 320]), None);
+        assert_eq!(correlation(&[(1.0, 0.0)]), None);
+        assert_eq!(correlation(&[(1.0, -1.0)]), Some(-1.0));
+        assert_eq!(correlation(&[(1.0, 1.0)]), Some(1.0));
+        assert_eq!(correlation(&[(1.0, 1.0), (1.0, -1.0)]), Some(0.0));
+    }
+}

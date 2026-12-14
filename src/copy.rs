@@ -65,3 +65,9 @@ pub const MOD: &str = if cfg!(target_os = "macos") { "CMD" } else { "CTRL" };
 pub fn legend() -> String {
     format!("SPACE play ↑↓ hop F full {MOD}+L like {MOD}+F find {MOD}+/- zoom ")
 }
+
+pub const BPM: &str = "BPM";
+pub const PHASE: &str = "PHASE";
+pub const REWIND: &str = "[-30s]";
+pub const LIVE: &str = "[LIVE]";
+pub const SLEEP: &str = "[SLEEP 45m]";

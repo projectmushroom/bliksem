@@ -68,7 +68,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let d = dot(uv, uv);
     col *= 1.0 - 0.22 * d * d;
     // One phosphor: brightness tops out here. Clipping per channel would let green catch up and turn fills yellow.
-    col /= max(col.r, 1.0);
+    col = min(col.r, 1.0) * vec3f(1.0, 168.0 / 255.0, 31.0 / 255.0);
     if u.srgb > 0.5 { col = pow(max(col, vec3f(0.0)), vec3f(2.2)); }
     return vec4f(col, 1.0);
 }
