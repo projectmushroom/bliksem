@@ -72,3 +72,12 @@ pub const PHASE: &str = "PHASE";
 pub const REWIND: &str = "[-30s]";
 pub const LIVE: &str = "[LIVE]";
 pub const SLEEP: &str = "[SLEEP 45m]";
+
+pub const DRIVE: &str = "[ N NIGHT DRIVE ]";
+pub const TERMINAL: &str = "[ N TERMINAL ]";
+pub const FREEZE: &str = "[ FREEZE ]";
+pub const RESUME: &str = "[ RESUME ]";
+pub const PREV_EXIT: &str = "[ ← PREV ]";
+pub const NEXT_EXIT: &str = "[ NEXT → ]";
+pub const TAKE_EXIT: &str = "[ ENTER TAKE EXIT ]";
+pub const NO_EXIT: &str = "NO OTHER SIGNAL";

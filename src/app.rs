@@ -325,6 +325,10 @@ pub enum Scroll {
 pub enum Action {
     #[cfg(feature = "subphase")]
     Visual(crate::visual::Source),
+    NightDrive,
+    Freeze,
+    Browse(i32),
+    TakeExit(i64, i64),
     Play(i64),
     ToggleFav(i64),
     ToggleSection(&'static str),
@@ -364,6 +368,8 @@ pub enum Input {
     Escape,
     Up,
     Down,
+    Left,
+    Right,
     /// With CMD on the Mac, CTRL on Linux.
     Command(char),
 }
@@ -430,6 +436,7 @@ pub struct App {
     pub radio: Radio,
     pub needle: Ballistics,
     pub spectrum: Spectrum,
+    pub drive: crate::drive::Drive,
     /// The scope's last few traces, newest last: the phosphor still glowing where the beam just was.
     pub trail: std::collections::VecDeque<Vec<f32>>,
     /// The same glow for the vectorscope.
@@ -465,7 +472,7 @@ pub struct App {
     rx: Receiver<Event>,
     wanted: bool,
     /// The demo shows a playing screen with no stream.
-    pretend: bool,
+    pub demo: bool,
     last_state: State,
     last_track: Option<i64>,
     generation: u64,
@@ -498,6 +505,7 @@ impl App {
             radio,
             needle: Ballistics::default(),
             spectrum: Spectrum::default(),
+            drive: Default::default(),
             trail: Default::default(),
             vector_trail: Default::default(),
             update: None,
@@ -523,7 +531,7 @@ impl App {
             tx,
             rx,
             wanted: false,
-            pretend: false,
+            demo: false,
             last_state: State::Idle,
             last_track: None,
             generation: 0,
@@ -590,7 +598,7 @@ impl App {
         s.key = "demo".into();
         s.seconds = [("techno", 15120), ("dubtechno", 6000), ("undergroundtechno", 3120), ("hardtechno", 720), ("techhouse", 180)].iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
         let mut app = Self::with(s, Radio::new(Sink::Silent), None, true);
-        let tracks = [("Demo Artist", "Not A Real Track"), ("Placeholder", "Basement Pressure"), ("Sample Name", "Concrete (Dub)"), ("Nobody", "Fake Kick Study"), ("Test Signal", "135"), ("Demo Artist", "Second Fake"), ("Placeholder", "Warehouse Tone")];
+        let tracks = [("Phase District", "Underpass"), ("Sector 9", "Basement Pressure"), ("Null Sector", "Concrete (Dub)"), ("Vernor", "Motor Loop"), ("Beacon 12", "Low Orbit"), ("Rotor Sound", "Rush Hour"), ("Phase District", "Warehouse Tone")];
         app.history = tracks.iter().enumerate().map(|(i, (a, t))| HistoryTrack {
             track_id: 1000 + i as i64,
             display_artist: Some((*a).into()),
@@ -599,12 +607,13 @@ impl App {
             art_url: None,
             votes: Some(di::Votes { up: 41 - i as i64, down: 2 }),
         }).collect();
-        for (c, i) in [(36, 0), (37, 1), (38, 2)] {
+        for (c, i) in [(36, 0), (37, 1), (38, 2), (44, 3), (50, 4), (61, 5)] {
             app.on_air.insert(c, Track::new(1000 + i, tracks[i as usize].0, tracks[i as usize].1));
         }
-        app.saved.likes.push(Liked { id: 1002, artist: "Sample Name".into(), title: "Concrete (Dub)".into(), channel: "Techno".into(), date: 1_793_990_000.0, art: None, apple: Some("https://example.com".into()), apple_state: "found".into() });
+        app.saved.likes.push(Liked { id: 1002, artist: tracks[2].0.into(), title: tracks[2].1.into(), channel: "Techno".into(), date: 1_793_990_000.0, art: None, apple: Some("https://example.com".into()), apple_state: "found".into() });
         app.current = app.channel(36);
-        app.pretend = true;
+        app.demo = true;
+        app.wanted = true;
         app.find_alert();
         // Drawn here, not a file: the binary is published, so it can't carry anyone's artwork.
         let art = image::RgbImage::from_fn(96, 96, |x, y| {
@@ -633,7 +642,7 @@ impl App {
 
     /// The radio is making sound, or the demo pretends it is.
     pub fn playing(&self) -> bool {
-        self.last_state == State::Playing || self.pretend
+        self.last_state == State::Playing || (self.demo && self.wanted)
     }
 
     pub fn now_track(&self) -> Option<&Track> {
@@ -804,13 +813,19 @@ impl App {
         self.listen = Default::default();
         self.last_state = State::Idle;
         self.current = Some(c.clone());
+        self.drive.exit = None;
         self.find_alert();
         self.last_track = None;
         self.history.clear();
         self.status = copy::LOADING.into();
         self.saved.last_channel = Some(c.id);
-        self.dirty = true;
         self.reveal = true;
+        if self.demo {
+            self.wanted = true;
+            self.status.clear();
+            return;
+        }
+        self.dirty = true;
         if let Some(url) = self.stream_override.clone() {
             self.handle(Event::Streams(c.id, generation, Ok(vec![url])));
             return;
@@ -834,13 +849,12 @@ impl App {
         self.last_state = State::Idle;
         self.listen = Default::default();
         self.wanted = false;
-        self.pretend = false;
         self.radio.stop();
         self.status.clear();
     }
 
     pub fn toggle(&mut self) {
-        if self.wanted || self.pretend {
+        if self.wanted {
             self.stop();
         } else if let Some(c) = self.current.clone().or_else(|| self.visible().first().cloned()) {
             self.play(&c);
@@ -1236,6 +1250,21 @@ impl App {
         match action {
             #[cfg(feature = "subphase")]
             Action::Visual(source) => self.want_visual = Some(source),
+            Action::NightDrive => {
+                self.drive.active = !self.drive.active;
+                self.drive.exit = None;
+            }
+            Action::Freeze => self.drive.frozen = !self.drive.frozen,
+            Action::Browse(by) => self.browse_exit(by),
+            Action::TakeExit(id, track) => {
+                // A refresh or a media key may have changed the sign since the last frame.
+                if self.drive.active && self.drive.exit == Some((id, track))
+                    && self.current.as_ref().is_none_or(|c| c.id != id)
+                    && self.on_air.get(&id).is_some_and(|t| t.id == track)
+                    && let Some(c) = self.channel(id) {
+                    self.play(&c);
+                }
+            }
             Action::Play(id) => {
                 if let Some(c) = self.channel(id) {
                     self.play(&c);
@@ -1363,11 +1392,18 @@ impl App {
                 }
                 Input::Up => self.hop(-1),
                 Input::Down => self.hop(1),
-                Input::Command(_) => {}
+                Input::Left | Input::Right | Input::Command(_) => {}
             }
             return Outcome::Nothing;
         }
         match input {
+            Input::Text(t) if t.eq_ignore_ascii_case("n") => self.act(Action::NightDrive),
+            Input::Escape if self.drive.active => self.act(Action::NightDrive),
+            Input::Left if self.drive.active => self.act(Action::Browse(-1)),
+            Input::Right if self.drive.active => self.act(Action::Browse(1)),
+            Input::Enter if self.drive.active => {
+                if let Some((id, track)) = self.drive.exit { self.act(Action::TakeExit(id, track)); }
+            }
             Input::Text(t) if t == " " => self.toggle(),
             Input::Text(t) if t.eq_ignore_ascii_case("f") => return Outcome::Fullscreen,
             Input::Up => self.hop(-1),
@@ -1380,7 +1416,10 @@ impl App {
     fn command(&mut self, c: char) -> Outcome {
         match c.to_ascii_lowercase() {
             'l' => self.like_current(),
-            'f' => self.focus = Focus::Find,
+            'f' => {
+                self.drive.active = false;
+                self.focus = Focus::Find;
+            }
             'p' => self.toggle(),
             'q' => return Outcome::Quit,
             'v' => return Outcome::Paste,

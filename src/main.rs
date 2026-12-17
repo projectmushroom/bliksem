@@ -6,6 +6,7 @@
 //!   bliksem mark [what you heard]            note this moment in the log
 //!   bliksem --system                         Linux playback visualizer, no radio or listen key
 //!   bliksem --demo                           fake data and fake meters, never connects
+//!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
 //!   bliksem --snap out.png [--size 1224x800] [--scale 2] [--zoom 1] [--t 1.0] [--slots vu,wave]    render the demo with no window
 //!   bliksem --text [--size 1224x800]         print the demo screen as text
 //!   bliksem --bench 10 [--size 1224x800] [--slots vu,wave]    measure full frames with no screen
@@ -19,6 +20,7 @@ mod copy;
 mod crt;
 mod ctl;
 mod di;
+mod drive;
 mod grid;
 mod library;
 mod log;
@@ -122,7 +124,8 @@ fn is_ours(active_window: &str) -> bool {
 }
 
 /// Dev renders can show any modules.
-fn slots_arg(app: &mut App) {
+fn demo_args(app: &mut App) {
+    app.drive.active = flag("--night-drive");
     if let Some(slots) = arg("--slots") {
         let names: Vec<String> = slots.split(',').map(|s| format!("\"{s}\"")).collect();
         app.saved.slots = serde_json::from_str(&format!("[{}]", names.join(","))).expect("--slots vu,wave,spectrum,scope,...");
@@ -138,6 +141,7 @@ fn frame(app: &mut App, font: &Font, size: (f32, f32), boot_age: Option<f32>, hi
     app.needle.step(&app.radio.meter);
     let art_at = screen::draw(&mut g, app, hits);
     paint(&g, font, out);
+    if app.drive.active { drive::paint(&g, app, out); }
     let width = cols * CELL_W;
     if let Some((x, y, w, h)) = art_at {
         let rect = (x * CELL_W, y * CELL_H, w * CELL_W, h * CELL_H);
@@ -185,7 +189,6 @@ struct Player {
     standalone: bool,
     #[cfg(feature = "subphase")]
     last_show: Option<subphase::Show>,
-    demo: bool,
     demo_tick: u64,
     start: Instant,
     frames: u64,
@@ -457,7 +460,7 @@ impl Player {
 impl ApplicationHandler for Player {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
-        if self.tray.is_none() && !self.demo {
+        if self.tray.is_none() && !self.app.demo {
             self.tray = tray::Tray::new();
         }
         if self.live.is_none() && self.wants_window_at_start {
@@ -503,7 +506,7 @@ impl ApplicationHandler for Player {
         match event {
             WindowEvent::CloseRequested => {
                 // The music outlives the window. Nothing playing means nothing to stay for, except the Mac's menu bar item.
-                if self.app.wants_music() || cfg!(target_os = "macos") {
+                if !self.app.demo && (self.app.wants_music() || cfg!(target_os = "macos")) {
                     self.live = None;
                     self.focused = false;
                 } else {
@@ -540,6 +543,8 @@ impl ApplicationHandler for Player {
                 let input = match event.logical_key.as_ref() {
                     Key::Character(c) if command => c.chars().next().map(Input::Command),
                     Key::Named(NamedKey::Backspace) => Some(Input::Backspace),
+                    Key::Character(c) if event.repeat && c.eq_ignore_ascii_case("n") && self.app.focus == app::Focus::None => None,
+                    Key::Named(NamedKey::Enter) if event.repeat && self.app.drive.active => None,
                     Key::Named(NamedKey::Enter) => Some(Input::Enter),
                     Key::Named(NamedKey::Escape) => {
                         // Out of fullscreen before anything else, when nothing is being typed.
@@ -551,6 +556,8 @@ impl ApplicationHandler for Player {
                             Some(Input::Escape)
                         }
                     }
+                    Key::Named(NamedKey::ArrowLeft) => Some(Input::Left),
+                    Key::Named(NamedKey::ArrowRight) => Some(Input::Right),
                     Key::Named(NamedKey::ArrowUp) => Some(Input::Up),
                     Key::Named(NamedKey::ArrowDown) => Some(Input::Down),
                     Key::Named(NamedKey::F11) => {
@@ -658,7 +665,7 @@ impl ApplicationHandler for Player {
                     t.update(&self.app);
                 }
             }
-            if self.demo {
+            if self.app.demo && self.app.playing() {
                 // Each demo block contains 50 ms, even when drawing at 60 Hz.
                 let tick = self.start.elapsed().as_millis() as u64 / 50;
                 if tick >= self.demo_tick {
@@ -679,6 +686,7 @@ impl ApplicationHandler for Player {
 
 /// Demo meters as if they had been running for a while.
 fn warm_up(app: &mut App, t: f32) {
+    app.drive.distance = t * 2.0;
     for i in 0..512 {
         app.radio.meter.push_demo(t - (512 - i) as f32 * 0.05);
     }
@@ -781,7 +789,7 @@ fn main() {
         let size = size_arg();
         let (cols, rows) = grid_size(size, num("--zoom", 1.0));
         let mut app = App::demo();
-        slots_arg(&mut app);
+        demo_args(&mut app);
         warm_up(&mut app, num("--t", 1.0));
         let mut g = Grid::new(cols, rows);
         screen::draw(&mut g, &mut app, &mut Hits::default());
@@ -811,7 +819,7 @@ fn main() {
         }
         let mut app = App::demo();
         app.saved.zoom = num("--zoom", 1.0);
-        slots_arg(&mut app);
+        demo_args(&mut app);
         warm_up(&mut app, num("--t", 1.0));
         let (font, mut fb, mut boot_fb) = (Font::load(), vec![], vec![]);
         let boot_age = arg("--boot").and_then(|v| v.parse().ok());
@@ -854,6 +862,7 @@ fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
     let mut opened = if standalone { App::visual_only() } else if demo { App::demo() } else { App::open() };
     opened.stream_override = arg("--stream");
+    opened.drive.active = flag("--night-drive");
     if word.as_deref() == Some("window") {
         opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
     }
@@ -868,7 +877,6 @@ fn main() {
         standalone,
         #[cfg(feature = "subphase")]
         last_show: None,
-        demo,
         demo_tick: 0,
         start: Instant::now(),
         frames: 0,
@@ -912,7 +920,7 @@ async fn bench(size: (f32, f32), scale: f32, zoom: f32, secs: f32) {
     let view = target.create_view(&Default::default());
     let (mut app, font, mut hits, mut boot_fb) = (App::demo(), Font::load(), Hits::default(), vec![]);
     app.saved.zoom = zoom;
-    slots_arg(&mut app);
+    demo_args(&mut app);
     let (start, mut fb, mut frames, mut paint_ms, mut total_ms) = (Instant::now(), vec![], 0u32, 0.0, 0.0);
     while start.elapsed().as_secs_f32() < secs {
         let t0 = Instant::now();

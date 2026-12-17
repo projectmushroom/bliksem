@@ -45,11 +45,11 @@ fn len(s: &str) -> usize {
     s.chars().count()
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(crate) fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&str>) {
+pub(crate) fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&str>) {
     if w < 2 || h < 2 {
         return;
     }
@@ -67,7 +67,7 @@ fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&st
     g.put(x, y + h - 1, &format!("╚{}╝", "═".repeat(inner)), AMBER);
 }
 
-fn button(g: &mut Grid, hits: &mut Hits, x: usize, y: usize, label: &str, fg: Rgb, bg: Option<Rgb>, action: Action) {
+pub(crate) fn button(g: &mut Grid, hits: &mut Hits, x: usize, y: usize, label: &str, fg: Rgb, bg: Option<Rgb>, action: Action) {
     g.put_on(x, y, label, fg, bg);
     hits.click(x, y, len(label), action);
 }
@@ -376,7 +376,7 @@ const LED_ON: usize = 4;
 const LED_GAP: usize = 2;
 
 /// A hi-fi spectrum: LED ladders brightening towards the top, each with a cap that floats down after it.
-fn spectrum(g: &mut Grid, app: &mut App, r: Rect) {
+pub(crate) fn spectrum(g: &mut Grid, app: &mut App, r: Rect) {
     let (x, y, w, h) = pixels(r);
     if w == 0 || h == 0 {
         return;
@@ -688,6 +688,10 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
     if cols < 4 || rows < 3 {
         return None;
     }
+    if app.drive.active {
+        crate::drive::draw(g, app, hits);
+        return None;
+    }
     let side = 36.min((cols * 2 / 5).max(24)).min(cols);
     let right = cols - side;
     let body = rows - 1;
@@ -698,22 +702,17 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
     let mut art = None;
     if right >= 2 {
         boxed(g, side, 0, right, now_box, Some(copy::NOW));
+        if right >= 35 {
+            button(g, hits, cols - 19, 0, copy::DRIVE, BRIGHT, None, Action::NightDrive);
+        }
         #[cfg(feature = "subphase")]
-        if right >= 39 {
+        if right >= 55 {
             use crate::visual::Source;
-            let mut end = cols - 2;
+            button(g, hits, cols - 40, 0, "[V RADIO]", BRIGHT, None, Action::Visual(Source::Radio));
             #[cfg(target_os = "linux")]
-            {
-                let label = "[S SYSTEM]";
-                end -= len(label);
-                button(g, hits, end, 0, label, BRIGHT, None, Action::Visual(Source::System));
-                end -= 1;
-            }
-            let label = "[V RADIO]";
-            end -= len(label);
-            button(g, hits, end, 0, label, BRIGHT, None, Action::Visual(Source::Radio));
-            if end >= side + 26 {
-                g.put(end - 8, 0, " VISUAL ", AMBER);
+            button(g, hits, cols - 30, 0, "[S SYSTEM]", BRIGHT, None, Action::Visual(Source::System));
+            if right >= 66 {
+                g.put(cols - 48, 0, " VISUAL ", AMBER);
             }
         }
         if now_box == NOW_ROWS + 2 {
@@ -842,7 +841,7 @@ mod tests {
     fn screen_has_every_region_and_fits_the_grid() {
         let (g, ..) = drawn();
         let text = g.text();
-        for needle in ["╔═[ BLIKSEM ]", "╔═[ NOW PLAYING ]", " VU ", " WAVEFORM ", " WHAT THE FUCK WAS THAT ", "▼ FAVOURITES (3)", "playing techno", "[ STOP ]", "[ LIKE THIS SHIT ]", "DI.FM TECHNO", "Not A Real Track"] {
+        for needle in ["╔═[ BLIKSEM ]", "╔═[ NOW PLAYING ]", " VU ", " WAVEFORM ", " WHAT THE FUCK WAS THAT ", "▼ FAVOURITES (3)", "playing techno", "[ STOP ]", "[ LIKE THIS SHIT ]", "DI.FM TECHNO", "Underpass"] {
             assert!(text.contains(needle), "missing {needle}\n{text}");
         }
         assert!(text.lines().all(|l| l.chars().count() <= 132));
@@ -903,7 +902,7 @@ mod tests {
         let (mut g, mut hits) = (Grid::new(180, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         let t = g.text();
-        assert!(t.contains("Sample Name - Concrete"), "likes\n{t}");
+        assert!(t.contains("Null Sector - Concrete"), "likes\n{t}");
         assert!(t.contains(copy::NO_HEARD), "heard\n{t}");
         assert!(t.contains("2h0m on this channel") && t.contains("TECHNO"), "habits\n{t}");
         assert!(hits.clicks.iter().any(|(_, a)| matches!(a, Action::Unlike(1002))));
