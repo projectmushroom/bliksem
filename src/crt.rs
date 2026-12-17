@@ -1,6 +1,9 @@
 //! Runs the CRT shader over the framebuffer. Windows and headless renders share this one path.
 use bytemuck::{Pod, Zeroable};
 
+/// Barrel bend shared by the terminal, hit testing and full-window visualizers.
+pub const CURVE: f32 = 0.045;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
@@ -9,7 +12,9 @@ struct Uniforms {
     scale: f32,
     zoom: f32,
     srgb: f32,
-    _pad: f32,
+    sky: f32,
+    potato: f32,
+    padding: [f32; 3],
 }
 
 /// What the shader needs to know about the output.
@@ -31,9 +36,18 @@ pub struct Crt {
     srgb: bool,
 }
 
+pub struct SkyLayer<'a> {
+    pub texture: &'a wgpu::TextureView,
+    pub colour: bool,
+    pub potato: bool,
+}
+
 struct Source {
     texture: wgpu::Texture,
     bind: wgpu::BindGroup,
+    sky: Option<wgpu::TextureView>,
+    sky_colour: bool,
+    potato: bool,
     size: (u32, u32),
 }
 
@@ -66,6 +80,16 @@ impl Crt {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -83,7 +107,10 @@ impl Crt {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("CURVE", CURVE as f64)],
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
@@ -105,7 +132,12 @@ impl Crt {
 
     /// Upload the painted screen. `rgba` is width x height x 4, in font pixels.
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) {
-        if self.source.as_ref().map(|s| s.size) != Some((width, height)) {
+        self.upload_with_sky(width, height, rgba, None);
+    }
+
+    pub fn upload_with_sky(&mut self, width: u32, height: u32, rgba: &[u8], layer: Option<SkyLayer<'_>>) {
+        let sky = layer.as_ref().map(|s| s.texture);
+        if self.source.as_ref().is_none_or(|s| s.size != (width, height) || s.sky.as_ref() != sky) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("screen"),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -125,11 +157,14 @@ impl Crt {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky.unwrap_or(&view)) },
                 ],
             });
-            self.source = Some(Source { texture, bind, size: (width, height) });
+            self.source = Some(Source { texture, bind, sky: sky.cloned(), sky_colour: false, potato: false, size: (width, height) });
         }
-        let source = self.source.as_ref().unwrap();
+        let source = self.source.as_mut().unwrap();
+        source.potato = layer.as_ref().is_some_and(|s| s.potato);
+        source.sky_colour = layer.is_some_and(|s| s.colour);
         self.queue.write_texture(
             source.texture.as_image_copy(),
             rgba,
@@ -150,7 +185,9 @@ impl Crt {
                 scale: view.scale,
                 zoom: view.zoom,
                 srgb: if self.srgb { 1.0 } else { 0.0 },
-                _pad: 0.0,
+                potato: source.potato as u8 as f32,
+                padding: [0.; 3],
+                sky: if source.sky_colour { 2.0 } else if source.sky.is_some() { 1.0 } else { 0.0 },
             }),
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -202,11 +239,17 @@ impl Crt {
 
 /// Render without a window and return RGBA pixels. No display needed.
 pub async fn headless(width: u32, height: u32, fb: (u32, u32, &[u8]), view: View) -> Option<Vec<u8>> {
+    render_offscreen(width, height, |crt, _, encoder, target| {
+        crt.upload(fb.0, fb.1, fb.2);
+        crt.draw(target, encoder, view);
+    }).await
+}
+
+pub async fn render_offscreen(width: u32, height: u32, draw: impl FnOnce(&mut Crt, wgpu::TextureFormat, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Option<Vec<u8>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut crt = Crt::new(&adapter, format).await;
-    crt.upload(fb.0, fb.1, fb.2);
     let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let target = crt.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("headless"),
@@ -219,6 +262,6 @@ pub async fn headless(width: u32, height: u32, fb: (u32, u32, &[u8]), view: View
         view_formats: &[],
     });
     let mut encoder = crt.device.create_command_encoder(&Default::default());
-    crt.draw(&target.create_view(&Default::default()), &mut encoder, view);
+    draw(&mut crt, format, &mut encoder, &target.create_view(&Default::default()));
     crt.read_back(&target, encoder)
 }

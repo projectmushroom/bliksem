@@ -165,7 +165,7 @@ pub fn paint(grid: &Grid, font: &Font, out: &mut Vec<u8>) {
             let bits = rows.map_or(0, |r| r[y]);
             for x in 0..CELL_W {
                 let c = if bits >> x & 1 == 1 { cell.fg } else { cell.bg };
-                out[((cy + y) * width + cx + x) * 4..][..3].copy_from_slice(&c);
+                out[((cy + y) * width + cx + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
             }
         }
     }

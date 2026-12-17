@@ -1,5 +1,6 @@
 //! Everything the screen shows and everything a click or key can do. No window code, so tests can drive it.
 use crate::copy;
+use crate::update::{self, State as UpdateState};
 use crate::di::{self, Channel, HistoryTrack, StreamError, Track};
 use crate::meter::{Ballistics, Spectrum};
 use crate::radio::{Radio, Sink, State};
@@ -296,10 +297,8 @@ pub enum Event {
     Remote(souvlaki::MediaControlEvent),
     #[cfg(target_os = "linux")]
     TuneAlert(i64, i64),
-    UpdateFound(String),
-    UpdateDone(bool),
-    #[cfg(target_os = "macos")]
-    Prepared(crate::mac_update::Prepared),
+    Checked(std::io::Result<Option<String>>),
+    Prepared(std::io::Result<update::Prepared>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +322,16 @@ pub enum Scroll {
 /// Everything a click can do. The screen records these with their cells as it draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    #[cfg(feature = "subphase")]
+    Visual(crate::visual::Source),
+    NightDrive,
+    #[cfg(feature = "subphase")]
+    Sky,
+    #[cfg(feature = "subphase")]
+    SkyMode,
+    Freeze,
+    Browse(i32),
+    TakeExit(i64, i64),
     Play(i64),
     ToggleFav(i64),
     ToggleSection(&'static str),
@@ -339,6 +348,7 @@ pub enum Action {
     Open(String),
     Cycle(usize, i32),
     AddModule(Module),
+    CheckUpdate,
     Update,
     RemoveSlot(usize),
     ZoomIn,
@@ -362,6 +372,8 @@ pub enum Input {
     Escape,
     Up,
     Down,
+    Left,
+    Right,
     /// With CMD on the Mac, CTRL on Linux.
     Command(char),
 }
@@ -428,18 +440,14 @@ pub struct App {
     pub radio: Radio,
     pub needle: Ballistics,
     pub spectrum: Spectrum,
+    pub drive: crate::drive::Drive,
     /// The scope's last few traces, newest last: the phosphor still glowing where the beam just was.
     pub trail: std::collections::VecDeque<Vec<f32>>,
     /// The same glow for the vectorscope.
     pub vector_trail: std::collections::VecDeque<Vec<(f32, f32)>>,
-    /// A newer version, once one is known.
-    pub update: Option<String>,
-    pub updating: bool,
-    pub update_failed: bool,
-    /// The new version is in place: start it.
-    pub want_restart: bool,
-    #[cfg(target_os = "macos")]
-    pub prepared: Option<crate::mac_update::Prepared>,
+    pub release: UpdateState,
+    next_check: Option<Instant>,
+    pub prepared: Option<update::Prepared>,
     pub scroll: HashMap<Scroll, usize>,
     /// Scroll the sidebar to the current channel on the next draw.
     pub reveal: bool,
@@ -448,6 +456,8 @@ pub struct App {
     /// Tests and renders never touch the network.
     pub offline: bool,
     /// Asks the window code to act: bring up the window, flip it, or quit.
+    #[cfg(feature = "subphase")]
+    pub want_visual: Option<crate::visual::Source>,
     pub want_window: bool,
     pub flip_window: bool,
     /// How the last `window` asked for it.
@@ -461,7 +471,7 @@ pub struct App {
     rx: Receiver<Event>,
     wanted: bool,
     /// The demo shows a playing screen with no stream.
-    pretend: bool,
+    pub demo: bool,
     last_state: State,
     last_track: Option<i64>,
     generation: u64,
@@ -494,19 +504,19 @@ impl App {
             radio,
             needle: Ballistics::default(),
             spectrum: Spectrum::default(),
+            drive: Default::default(),
             trail: Default::default(),
             vector_trail: Default::default(),
-            update: None,
-            updating: false,
-            update_failed: false,
-            want_restart: false,
-            #[cfg(target_os = "macos")]
+            release: UpdateState::Idle,
+            next_check: None,
             prepared: None,
             scroll: HashMap::new(),
             reveal: false,
             art: HashMap::new(),
             started: now,
             offline,
+            #[cfg(feature = "subphase")]
+            want_visual: None,
             want_window: false,
             flip_window: false,
             opens: Opens::default(),
@@ -517,7 +527,7 @@ impl App {
             tx,
             rx,
             wanted: false,
-            pretend: false,
+            demo: false,
             last_state: State::Idle,
             last_track: None,
             generation: 0,
@@ -533,6 +543,11 @@ impl App {
         }
     }
 
+    /// A visual-only window never opens the player's library, network, IPC or audio device.
+    pub fn visual_only() -> Self {
+        Self::with(Saved::default(), Radio::new(Sink::Silent), None, true)
+    }
+
     /// The real app: saved data, the audio device and the network.
     pub fn open() -> Self {
         let dir = data_dir();
@@ -540,7 +555,6 @@ impl App {
         let mut app = Self::with(saved, Radio::new(Sink::Device), Some(dir), false);
         crate::ctl::serve(app.tx.clone());
         crate::log::note("start", serde_json::json!({ "version": crate::update::VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH }));
-        app.bg(crate::update::watch);
         app.media = crate::media::Media::new(app.tx.clone());
         if let Some(media) = &mut app.media { media.volume(app.saved.volume); }
         app.bg(|tx| {
@@ -579,7 +593,7 @@ impl App {
         s.key = "demo".into();
         s.seconds = [("techno", 15120), ("dubtechno", 6000), ("undergroundtechno", 3120), ("hardtechno", 720), ("techhouse", 180)].iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
         let mut app = Self::with(s, Radio::new(Sink::Silent), None, true);
-        let tracks = [("Demo Artist", "Not A Real Track"), ("Placeholder", "Basement Pressure"), ("Sample Name", "Concrete (Dub)"), ("Nobody", "Fake Kick Study"), ("Test Signal", "135"), ("Demo Artist", "Second Fake"), ("Placeholder", "Warehouse Tone")];
+        let tracks = [("Phase District", "Underpass"), ("Sector 9", "Basement Pressure"), ("Null Sector", "Concrete (Dub)"), ("Vernor", "Motor Loop"), ("Beacon 12", "Low Orbit"), ("Rotor Sound", "Rush Hour"), ("Phase District", "Warehouse Tone")];
         app.history = tracks.iter().enumerate().map(|(i, (a, t))| HistoryTrack {
             track_id: 1000 + i as i64,
             display_artist: Some((*a).into()),
@@ -588,12 +602,13 @@ impl App {
             art_url: None,
             votes: Some(di::Votes { up: 41 - i as i64, down: 2 }),
         }).collect();
-        for (c, i) in [(36, 0), (37, 1), (38, 2)] {
+        for (c, i) in [(36, 0), (37, 1), (38, 2), (44, 3), (50, 4), (61, 5)] {
             app.on_air.insert(c, Track::new(1000 + i, tracks[i as usize].0, tracks[i as usize].1));
         }
-        app.saved.likes.push(Liked { id: 1002, artist: "Sample Name".into(), title: "Concrete (Dub)".into(), channel: "Techno".into(), date: 1_793_990_000.0, art: None, apple: Some("https://example.com".into()), apple_state: "found".into() });
+        app.saved.likes.push(Liked { id: 1002, artist: tracks[2].0.into(), title: tracks[2].1.into(), channel: "Techno".into(), date: 1_793_990_000.0, art: None, apple: Some("https://example.com".into()), apple_state: "found".into() });
         app.current = app.channel(36);
-        app.pretend = true;
+        app.demo = true;
+        app.wanted = true;
         app.find_alert();
         // Drawn here, not a file: the binary is published, so it can't carry anyone's artwork.
         let art = image::RgbImage::from_fn(96, 96, |x, y| {
@@ -622,7 +637,7 @@ impl App {
 
     /// The radio is making sound, or the demo pretends it is.
     pub fn playing(&self) -> bool {
-        self.last_state == State::Playing || self.pretend
+        self.last_state == State::Playing || (self.demo && self.wanted)
     }
 
     pub fn now_track(&self) -> Option<&Track> {
@@ -717,37 +732,35 @@ impl App {
         }
     }
 
-    /// Before 0.6 this was the update flow.
-    /// On Omarchy the plugin updates itself and the app restarts into it. The Mac gets the release page: its app is a
-    /// download you drag in, and replacing that underneath itself isn't worth it for one user.
-    /// The Mac now stages and verifies the download first, then swaps bundles at restart.
+    /// Called only by the live player and system visualizer, never offline renders.
+    pub fn check_update(&mut self) {
+        if self.demo || self.release.busy() { return; }
+        self.next_check = Some(Instant::now() + update::EVERY);
+        self.release = UpdateState::Checking;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(Event::Checked(update::latest())); });
+    }
+
+    pub fn update_action(&self) -> Action {
+        if self.release.version().is_some() { Action::Update } else { Action::CheckUpdate }
+    }
+
     pub fn start_update(&mut self) {
-        let Some(version) = self.update.clone() else { return };
-        if self.updating || self.want_restart || !crate::update::newer(&version, crate::update::VERSION) {
+        if self.demo || self.release.busy() { return; }
+        let Some(version) = self.release.version().map(str::to_owned) else {
+            self.check_update();
             return;
+        };
+        self.release = UpdateState::Installing(version.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(Event::Prepared(update::prepare(&version))); });
+    }
+
+    pub fn install_failed(&mut self, error: std::io::Error) {
+        crate::log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
+        if let Some(v) = self.release.version() {
+            self.release = UpdateState::Failed(v.to_owned());
         }
-        self.updating = true;
-        self.update_failed = false;
-        #[cfg(target_os = "macos")]
-        self.bg(move |tx| {
-            let event = match crate::mac_update::Prepared::prepare(&version) {
-                Ok(ready) => Event::Prepared(ready),
-                Err(error) => {
-                    crate::log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
-                    di::open_url(&format!("https://github.com/projectmushroom/bliksem/releases/tag/v{version}"));
-                    Event::UpdateDone(false)
-                }
-            };
-            let _ = tx.send(event);
-        });
-        #[cfg(not(target_os = "macos"))]
-        self.bg(|tx| {
-            let result = std::process::Command::new("omarchy").args(["plugin", "update", crate::update::PLUGIN, "--yes"]).stdin(std::process::Stdio::null()).output();
-            let ok = result.as_ref().is_ok_and(|o| o.status.success());
-            let said = result.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stderr).into_owned());
-            crate::log::note("update_run", serde_json::json!({ "ok": ok, "said": said.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>() }));
-            let _ = tx.send(Event::UpdateDone(ok));
-        });
     }
 
     pub fn add_module(&mut self, m: Module) {
@@ -793,13 +806,19 @@ impl App {
         self.listen = Default::default();
         self.last_state = State::Idle;
         self.current = Some(c.clone());
+        self.drive.exit = None;
         self.find_alert();
         self.last_track = None;
         self.history.clear();
         self.status = copy::LOADING.into();
         self.saved.last_channel = Some(c.id);
-        self.dirty = true;
         self.reveal = true;
+        if self.demo {
+            self.wanted = true;
+            self.status.clear();
+            return;
+        }
+        self.dirty = true;
         if let Some(url) = self.stream_override.clone() {
             self.handle(Event::Streams(c.id, generation, Ok(vec![url])));
             return;
@@ -823,13 +842,12 @@ impl App {
         self.last_state = State::Idle;
         self.listen = Default::default();
         self.wanted = false;
-        self.pretend = false;
         self.radio.stop();
         self.status.clear();
     }
 
     pub fn toggle(&mut self) {
-        if self.wanted || self.pretend {
+        if self.wanted {
             self.stop();
         } else if let Some(c) = self.current.clone().or_else(|| self.visible().first().cloned()) {
             self.play(&c);
@@ -1064,20 +1082,21 @@ impl App {
                     self.act(Action::Play(id));
                 }
             }
-            Event::UpdateFound(v) => {
-                crate::log::note("update_found", serde_json::json!({ "version": v }));
-                self.update = Some(v);
+            Event::Checked(result) => {
+                self.release = match result {
+                    Ok(Some(v)) => {
+                        crate::log::note("update_found", serde_json::json!({ "version": v }));
+                        UpdateState::Available(v)
+                    }
+                    Ok(None) => UpdateState::Current,
+                    Err(error) => {
+                        crate::log::note("update_check", serde_json::json!({"said": error.to_string()}));
+                        UpdateState::CheckFailed
+                    }
+                };
             }
-            #[cfg(target_os = "macos")]
-            Event::Prepared(ready) => {
-                self.prepared = Some(ready);
-                self.handle(Event::UpdateDone(true));
-            }
-            Event::UpdateDone(ok) => {
-                self.updating = false;
-                self.update_failed = !ok;
-                self.want_restart = ok;
-            }
+            Event::Prepared(Ok(ready)) => self.prepared = Some(ready),
+            Event::Prepared(Err(error)) => self.install_failed(error),
             Event::Apple(id, url) => {
                 if let Some(l) = self.saved.likes.iter_mut().find(|l| l.id == id) {
                     l.apple_state = if url.is_some() { "found" } else { "none" }.into();
@@ -1104,7 +1123,8 @@ impl App {
             "title": t.map(|t| t.title()),
             "status": self.status,
             "version": crate::update::VERSION,
-            "update": self.update,
+            "update": self.release.version(),
+            "update_status": self.release.label(),
             "liked": t.is_some_and(|t| self.is_liked(t.id)),
         })
     }
@@ -1155,11 +1175,18 @@ impl App {
         }
     }
 
-    /// Once per frame: background results, radio state, the one-second clock, saving.
-    pub fn update(&mut self) {
+    pub fn poll_events(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             self.handle(event);
         }
+        if self.next_check.is_some_and(|due| Instant::now() >= due) {
+            self.check_update();
+        }
+    }
+
+    /// Once per frame: background results, radio state, the one-second clock, saving.
+    pub fn update(&mut self) {
+        self.poll_events();
         let state = self.radio.state();
         if state != self.last_state {
             self.last_state = state;
@@ -1223,6 +1250,27 @@ impl App {
             self.focus = Focus::None;
         }
         match action {
+            #[cfg(feature = "subphase")]
+            Action::Visual(source) => self.want_visual = Some(source),
+            #[cfg(feature = "subphase")]
+            Action::Sky => self.drive.classic = !self.drive.classic,
+            #[cfg(feature = "subphase")]
+            Action::SkyMode => self.drive.cycle_sky_mode(),
+            Action::NightDrive => {
+                self.drive.active = !self.drive.active;
+                self.drive.exit = None;
+            }
+            Action::Freeze => self.drive.frozen = !self.drive.frozen,
+            Action::Browse(by) => self.browse_exit(by),
+            Action::TakeExit(id, track) => {
+                // A refresh or a media key may have changed the sign since the last frame.
+                if self.drive.active && self.drive.exit == Some((id, track))
+                    && self.current.as_ref().is_none_or(|c| c.id != id)
+                    && self.on_air.get(&id).is_some_and(|t| t.id == track)
+                    && let Some(c) = self.channel(id) {
+                    self.play(&c);
+                }
+            }
             Action::Play(id) => {
                 if let Some(c) = self.channel(id) {
                     self.play(&c);
@@ -1271,6 +1319,7 @@ impl App {
             Action::Open(url) => di::open_url(&url),
             Action::Cycle(slot, by) => self.cycle(slot, by),
             Action::AddModule(m) => self.add_module(m),
+            Action::CheckUpdate => self.check_update(),
             Action::Update => self.start_update(),
             Action::RemoveSlot(i) => self.remove_slot(i),
             Action::ZoomIn => self.zoom_in(),
@@ -1350,11 +1399,24 @@ impl App {
                 }
                 Input::Up => self.hop(-1),
                 Input::Down => self.hop(1),
-                Input::Command(_) => {}
+                Input::Left | Input::Right | Input::Command(_) => {}
             }
             return Outcome::Nothing;
         }
         match input {
+            Input::Text(t) if t.eq_ignore_ascii_case("n") => self.act(Action::NightDrive),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && t.eq_ignore_ascii_case("b") => self.act(Action::Sky),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && !self.drive.classic && t.eq_ignore_ascii_case("m") => self.act(Action::SkyMode),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && !self.drive.classic && t == "0" => self.drive.sky_colour = None,
+            Input::Escape if self.drive.active => self.act(Action::NightDrive),
+            Input::Left if self.drive.active => self.act(Action::Browse(-1)),
+            Input::Right if self.drive.active => self.act(Action::Browse(1)),
+            Input::Enter if self.drive.active => {
+                if let Some((id, track)) = self.drive.exit { self.act(Action::TakeExit(id, track)); }
+            }
             Input::Text(t) if t == " " => self.toggle(),
             Input::Text(t) if t.eq_ignore_ascii_case("f") => return Outcome::Fullscreen,
             Input::Up => self.hop(-1),
@@ -1367,7 +1429,10 @@ impl App {
     fn command(&mut self, c: char) -> Outcome {
         match c.to_ascii_lowercase() {
             'l' => self.like_current(),
-            'f' => self.focus = Focus::Find,
+            'f' => {
+                self.drive.active = false;
+                self.focus = Focus::Find;
+            }
             'p' => self.toggle(),
             'q' => return Outcome::Quit,
             'v' => return Outcome::Paste,
@@ -1515,18 +1580,20 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_update_asks_for_a_restart_and_a_failed_one_can_retry() {
+    fn checks_do_not_install_and_failures_can_retry() {
         let mut a = app();
-        a.start_update();
-        assert!(!a.updating, "nothing to update to yet");
-        a.handle(Event::UpdateFound("9.9.9".into()));
-        assert_eq!(a.update.as_deref(), Some("9.9.9"));
-        assert!(a.status_json().to_string().contains("9.9.9"));
-        a.updating = true;
-        a.handle(Event::UpdateDone(false));
-        assert!(a.update_failed && !a.updating && !a.want_restart);
-        a.handle(Event::UpdateDone(true));
-        assert!(a.want_restart && !a.update_failed);
+        a.handle(Event::Checked(Ok(Some("9.9.9".into()))));
+        assert_eq!(a.status_json()["update"], "9.9.9");
+        assert!(a.prepared.is_none() && !a.release.busy());
+        a.release = UpdateState::Installing("9.9.9".into());
+        a.handle(Event::Prepared(Err(std::io::Error::other("invalid archive"))));
+        assert_eq!(a.release, UpdateState::Failed("9.9.9".into()));
+        assert!(a.prepared.is_none());
+        a.handle(Event::Checked(Ok(None)));
+        assert_eq!(a.release, UpdateState::Current);
+        assert!(a.status_json()["update"].is_null());
+        a.handle(Event::Checked(Err(std::io::Error::other("offline"))));
+        assert_eq!(a.release, UpdateState::CheckFailed);
     }
 
     #[test]

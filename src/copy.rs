@@ -38,7 +38,7 @@ pub const SCOPE: &str = "OSCILLOSCOPE";
 pub const SCOPE_SHORT: &str = "SCOPE";
 pub const VECTOR: &str = "VECTORSCOPE";
 pub const VECTOR_SHORT: &str = "VECTOR";
-pub const NEW_VERSION: &str = "NEW SHIT";
+pub const NEW_VERSION: &str = "INSTALL";
 pub const UPDATING: &str = "[ UPDATING... ]";
 pub const UPDATE_FAILED: &str = "[ UPDATE FUCKED UP. RETRY ]";
 pub const OPENS_AS: &str = "OPENS AS";
@@ -63,7 +63,8 @@ pub const PREMIUM: &str = "premium";
 pub const MOD: &str = if cfg!(target_os = "macos") { "CMD" } else { "CTRL" };
 
 pub fn legend() -> String {
-    format!("SPACE play ↑↓ hop F full {MOD}+L like {MOD}+F find {MOD}+/- zoom ")
+    let visual = if cfg!(feature = "subphase") { "V visuals " } else { "" };
+    format!("SPACE play ↑↓ hop F full {visual}{MOD}+L like {MOD}+F find {MOD}+/- zoom ")
 }
 
 pub const BPM: &str = "BPM";
@@ -71,3 +72,12 @@ pub const PHASE: &str = "PHASE";
 pub const REWIND: &str = "[-30s]";
 pub const LIVE: &str = "[LIVE]";
 pub const SLEEP: &str = "[SLEEP 45m]";
+
+pub const DRIVE: &str = "[ N NIGHT DRIVE ]";
+pub const TERMINAL: &str = "[ N TERMINAL ]";
+pub const FREEZE: &str = "[ FREEZE ]";
+pub const RESUME: &str = "[ RESUME ]";
+pub const PREV_EXIT: &str = "[ ← PREV ]";
+pub const NEXT_EXIT: &str = "[ NEXT → ]";
+pub const TAKE_EXIT: &str = "[ ENTER TAKE EXIT ]";
+pub const NO_EXIT: &str = "NO OTHER SIGNAL";

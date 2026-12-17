@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BLIKSEM Radio + Visuals
+Comment=DI.fm techno radio with radio and system audio visuals
+Exec=bliksem-subphase
+Icon=subphase
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;techno;DI.fm;radio;visualizer;subphase;

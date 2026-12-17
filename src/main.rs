@@ -4,7 +4,13 @@
 //!   bliksem window drawer|workspace|fullscreen    on Hyprland: small under the bar, on a workspace of its own, or fullscreen
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
+//!   bliksem --check-update                   check GitHub without starting the player
+//!   bliksem --system                         system playback visualizer, no radio or listen key
+//!   --color-mode phosphor|bleed|unleashed    start in amber by default, M cycles, 0 restores amber
+//!   --flux                                   continuous fluid visualizer (G)
+//!   --potato                                 reduce visualizer resolution, layers and redraw rate
 //!   bliksem --demo                           fake data and fake meters, never connects
+//!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
 //!   bliksem --snap out.png [--size 1224x800] [--scale 2] [--zoom 1] [--t 1.0] [--slots vu,wave]    render the demo with no window
 //!   bliksem --text [--size 1224x800]         print the demo screen as text
 //!   bliksem --bench 10 [--size 1224x800] [--slots vu,wave]    measure full frames with no screen
@@ -18,11 +24,14 @@ mod copy;
 mod crt;
 mod ctl;
 mod di;
+mod drive;
 mod grid;
 mod library;
 mod log;
 #[cfg(target_os = "macos")]
 mod mac_update;
+#[cfg(target_os = "linux")]
+mod linux_update;
 mod media;
 mod meter;
 mod radio;
@@ -31,6 +40,10 @@ mod screen;
 #[cfg(target_os = "macos")]
 mod tray;
 mod update;
+#[cfg(feature = "subphase")]
+mod visual;
+#[cfg(all(feature = "subphase", target_os = "macos"))]
+mod mac_capture;
 
 use app::{App, Input, Opens, Outcome};
 use grid::*;
@@ -75,7 +88,7 @@ fn grid_size(size: (f32, f32), zoom: f32) -> (usize, usize) {
 /// Which cell a mouse position lands on: the same bend as the shader, so clicks hit what you see on the curve.
 fn cell_at(pos: (f32, f32), size: (f32, f32), zoom: f32) -> Option<(usize, usize)> {
     let uv = (pos.0 / size.0 * 2.0 - 1.0, pos.1 / size.1 * 2.0 - 1.0);
-    let bend = 1.0 + 0.045 * (uv.0 * uv.0 + uv.1 * uv.1);
+    let bend = 1.0 + crt::CURVE * (uv.0 * uv.0 + uv.1 * uv.1);
     let flat = ((uv.0 * bend + 1.0) * 0.5 * size.0 - 18.0, (uv.1 * bend + 1.0) * 0.5 * size.1 - 30.0);
     if flat.0 < 0.0 || flat.1 < 0.0 {
         return None;
@@ -119,7 +132,10 @@ fn is_ours(active_window: &str) -> bool {
 }
 
 /// Dev renders can show any modules.
-fn slots_arg(app: &mut App) {
+fn demo_args(app: &mut App) {
+    app.drive.active = flag("--night-drive");
+    #[cfg(feature = "subphase")]
+    { app.drive.classic = flag("--classic-sky"); }
     if let Some(slots) = arg("--slots") {
         let names: Vec<String> = slots.split(',').map(|s| format!("\"{s}\"")).collect();
         app.saved.slots = serde_json::from_str(&format!("[{}]", names.join(","))).expect("--slots vu,wave,spectrum,scope,...");
@@ -135,6 +151,7 @@ fn frame(app: &mut App, font: &Font, size: (f32, f32), boot_age: Option<f32>, hi
     app.needle.step(&app.radio.meter);
     let art_at = screen::draw(&mut g, app, hits);
     paint(&g, font, out);
+    if app.drive.active { drive::paint(&g, app, out); }
     let width = cols * CELL_W;
     if let Some((x, y, w, h)) = art_at {
         let rect = (x * CELL_W, y * CELL_H, w * CELL_W, h * CELL_H);
@@ -167,6 +184,10 @@ struct Live {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     crt: crt::Crt,
+    #[cfg(feature = "subphase")]
+    visual: Option<visual::Visual>,
+    #[cfg(feature = "subphase")]
+    sky: Option<visual::Sky>,
 }
 
 struct Player {
@@ -177,7 +198,10 @@ struct Player {
     hits: Hits,
     fb: Vec<u8>,
     boot_fb: Vec<u8>,
-    demo: bool,
+    standalone: bool,
+    #[cfg(feature = "subphase")]
+    last_show: Option<subphase::Show>,
+    demo_tick: u64,
     start: Instant,
     frames: u64,
     captured: Instant,
@@ -193,8 +217,6 @@ struct Player {
     focused: bool,
     /// How the window that is up was opened.
     shown: Opens,
-    /// Found at the start: once an update replaces the file, the system no longer gives its path back cleanly.
-    exe: std::path::PathBuf,
     #[cfg(target_os = "macos")]
     tray: Option<tray::Tray>,
 }
@@ -236,9 +258,10 @@ impl Player {
 
     fn open_window(&mut self, el: &ActiveEventLoop) {
         self.shown = self.app.opens;
-        place(self.shown);
+        if !self.standalone { place(self.shown); }
         let (size, least) = if self.shown == Opens::Drawer { (DRAWER, (640.0, 480.0)) } else { ((1224.0, 800.0), (960.0, 600.0)) };
-        let attrs = Window::default_attributes().with_title(copy::APP).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
+        let title = if self.standalone { "BLIKSEM Visualizer" } else { copy::APP };
+        let attrs = Window::default_attributes().with_title(title).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -247,7 +270,12 @@ impl Player {
         #[cfg(target_os = "linux")]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            attrs.with_name("bliksem", "bliksem")
+            if self.standalone {
+                attrs.with_name("bliksem-visualizer", "bliksem-visualizer")
+                    .with_min_inner_size(LogicalSize::new(480., 300.))
+            } else {
+                attrs.with_name("bliksem", "bliksem")
+            }
         };
         let window = Arc::new(el.create_window(attrs).expect("no window"));
         let surface = self.instance.create_surface(window.clone()).expect("no surface");
@@ -266,7 +294,89 @@ impl Player {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&crt.device, &config);
-        self.live = Some(Live { window, surface, config, crt });
+        self.live = Some(Live {
+            #[cfg(feature = "subphase")]
+            visual: None,
+            #[cfg(feature = "subphase")]
+            sky: None,
+            window, surface, config, crt
+        });
+        #[cfg(all(feature = "subphase", any(target_os = "linux", target_os = "macos")))]
+        if self.standalone {
+            self.open_visual(visual::Source::System);
+            return;
+        }
+        #[cfg(feature = "subphase")]
+        if (flag("--subphase") || (flag("--flux") && !self.app.drive.active)) && self.app.focus == app::Focus::None {
+            self.open_visual(visual::Source::Radio);
+        }
+    }
+
+    #[cfg(feature = "subphase")]
+    fn open_visual(&mut self, source: visual::Source) {
+        let Some(live) = &mut self.live else { return };
+        self.hits = Hits::default();
+        let show = live.sky.take().map(|sky| sky.show)
+            .or_else(|| live.visual.take().map(|v| v.show))
+            .or_else(|| self.last_show.take()).unwrap_or_default();
+        live.visual = Some(visual::Visual::new(&live.crt, live.config.format, show, source, self.standalone));
+        live.window.request_redraw();
+    }
+
+    #[cfg(feature = "subphase")]
+    fn visual_key(&mut self, el: &ActiveEventLoop, key: Key<&str>, repeat: bool) -> bool {
+        let live = self.live.as_mut().unwrap();
+        let Some(v) = &mut live.visual else {
+            if repeat && matches!(key, Key::Character("N" | "n")) { return true; }
+            if self.app.drive.active && let Key::Character(c) = key {
+                if repeat && c.eq_ignore_ascii_case("b") {return true;}
+                if let Some(sky) = &mut live.sky {
+                    let k = c.to_ascii_lowercase();
+                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p" | "g") {
+                        return true;
+                    }
+                    // The road owns its colour choice independently of the full show.
+                    if !matches!(k.as_str(), "m" | "0") && sky.key(&k) {live.window.request_redraw(); return true;}
+                }
+            }
+            let source = match key {
+                Key::Character("v" | "V") => visual::Source::Radio,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Key::Character("s" | "S") => visual::Source::System,
+                _ => return false,
+            };
+            if !repeat { self.open_visual(source); }
+            return true;
+        };
+        if repeat && !matches!(key, Key::Character("[" | "]") | Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)) {
+            return true;
+        }
+        match key {
+            Key::Named(NamedKey::Escape) | Key::Character("v" | "V" | "n" | "N") => {
+                if matches!(key, Key::Character("n" | "N")) {
+                    if self.standalone { return true; }
+                    self.app.drive.active = true;
+                }
+                if self.standalone {
+                    el.exit();
+                } else {
+                    self.last_show = live.visual.take().map(|v| v.show);
+                    live.window.set_cursor_visible(true);
+                    live.window.set_cursor(CursorIcon::Default);
+                    live.window.request_redraw();
+                }
+            }
+            Key::Character("u" | "U") if !self.app.demo => {
+                v.update_key(&mut self.app);
+                live.window.request_redraw();
+            }
+            Key::Character("q" | "Q") if self.standalone => el.exit(),
+            Key::Character("f" | "F") | Key::Named(NamedKey::F11) => self.outcome(el, Outcome::Fullscreen),
+            _ if v.key(key) => live.window.request_redraw(),
+            // In system mode a stray Space or arrow must never start the radio.
+            _ => return v.system(),
+        }
+        true
     }
 
     fn render(&mut self) {
@@ -288,11 +398,39 @@ impl Player {
         };
         let age = self.start.elapsed().as_secs_f32();
         let painting = Instant::now();
-        let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
-        live.crt.upload(w, h, &self.fb);
         let view = output.texture.create_view(&Default::default());
         let mut encoder = live.crt.device.create_command_encoder(&Default::default());
-        live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
+        #[cfg(feature = "subphase")]
+        let visual = if let Some(v) = &mut live.visual {
+            live.window.set_cursor_visible(Instant::now() < v.hud_until);
+            v.draw(&self.app, &live.crt, &mut encoder, &view, [live.config.width, live.config.height]);
+            true
+        } else { false };
+        #[cfg(not(feature = "subphase"))]
+        let visual = false;
+        if !visual {
+            #[cfg(feature = "subphase")]
+            let backdrop = if self.app.drive.active && !self.app.drive.classic {
+                let sky = live.sky.get_or_insert_with(|| {
+                    let mut show = self.last_show.take().unwrap_or_default();
+                    show.reset_audio();
+                    visual::Sky::new(&live.crt, show)
+                });
+                self.app.drive.flux = sky.show.flux();
+                self.app.drive.potato = sky.show.frame().potato;
+                let frozen = self.app.drive.frozen || !self.app.playing();
+                Some(sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, frozen, self.app.drive.sky_mode()))
+            } else {
+                if let Some(sky) = live.sky.take() { self.last_show = Some(sky.show); }
+                None
+            };
+            #[cfg(not(feature = "subphase"))]
+            let backdrop = None;
+            self.app.drive.live_sky = backdrop.is_some();
+            let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
+            live.crt.upload_with_sky(w, h, &self.fb, backdrop);
+            live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
+        }
         let due = self.captured.elapsed() >= Duration::from_secs(2) && live.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         match self.capture.as_ref().filter(|_| due) {
             Some(path) => {
@@ -328,32 +466,44 @@ impl Player {
     }
 
     /// Into the new version, in place: same process, same arguments, so whatever started it is still waiting on it.
-    fn restart(&mut self) {
+    fn restart(&mut self, mut prepared: update::Prepared) {
         use std::os::unix::process::CommandExt;
         self.app.save();
-        #[cfg(target_os = "macos")]
-        let Some(mut prepared) = self.app.prepared.take() else { return };
-        #[cfg(target_os = "macos")]
         if let Err(error) = prepared.exchange() {
-            log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
-            self.app.update_failed = true;
+            self.app.install_failed(error);
             return;
         }
+        log::note("update_run", serde_json::json!({"ok": true, "version": self.app.release.version()}));
         self.app.radio.stop();
-        std::thread::sleep(Duration::from_millis(300)); // lets the sound fade out
-        let error = std::process::Command::new(&self.exe).args(std::env::args().skip(1)).exec();
-        #[cfg(target_os = "macos")]
+        std::thread::sleep(Duration::from_millis(300));
+        let error = std::process::Command::new(&prepared.executable).args(std::env::args_os().skip(1)).exec();
         if let Err(rollback) = prepared.exchange() {
             log::note("update_run", serde_json::json!({ "ok": false, "said": format!("rollback failed: {rollback}") }));
         }
-        log::note("update_run", serde_json::json!({ "ok": false, "said": format!("restart failed: {error}") }));
-        self.app.update_failed = true;
+        self.app.install_failed(error);
+    }
+
+    fn push_demo_block(&self, tick: u64) {
+        #[cfg(feature = "subphase")]
+        if self.live.as_ref().is_some_and(|live| live.visual.is_some() || live.sky.is_some()) {
+            return visual::push_demo(&self.app.radio.meter, tick);
+        }
+        self.app.radio.meter.push_demo(tick as f32 * 0.05);
     }
 
     /// Smooth while anything moves, near idle when nothing does.
     fn frame_gap(&self) -> Duration {
         if self.live.is_none() {
             return Duration::from_millis(200);
+        }
+        #[cfg(feature = "subphase")]
+        if let Some(v) = self.live.as_ref().and_then(|live| live.visual.as_ref()) {
+            return v.show.frame_interval();
+        }
+        if self.app.drive.active && !self.app.drive.frozen && self.app.playing() {
+            #[cfg(feature = "subphase")]
+            if !self.app.drive.classic && self.app.drive.potato { return Duration::from_millis(50); }
+            return Duration::from_millis(33);
         }
         let moving = self.start.elapsed().as_secs_f32() < BOOT_HOLD + BOOT_FADE || self.app.playing() || self.app.status == copy::LOADING || self.app.needle.l > 0.001 || self.app.needle.peak_l > 0.001;
         Duration::from_millis(if moving { 50 } else { 250 })
@@ -363,7 +513,7 @@ impl Player {
 impl ApplicationHandler for Player {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
-        if self.tray.is_none() && !self.demo {
+        if self.tray.is_none() && !self.standalone && !self.app.demo {
             self.tray = tray::Tray::new();
         }
         if self.live.is_none() && self.wants_window_at_start {
@@ -376,10 +526,40 @@ impl ApplicationHandler for Player {
         if self.live.is_none() {
             return;
         }
+        #[cfg(feature = "subphase")]
+        {
+            let live = self.live.as_mut().unwrap();
+            if let Some(visual) = &mut live.visual {
+                match &event {
+                    WindowEvent::CursorMoved { position, .. } => {
+                        visual.wake();
+                        let scale = live.window.scale_factor();
+                        self.mouse = Some(((position.x / scale) as f32, (position.y / scale) as f32));
+                        let over = visual.shortcut_at([live.config.width, live.config.height], [position.x as f32, position.y as f32]);
+                        live.window.set_cursor(if over.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
+                        return;
+                    }
+                    WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                        let scale = live.window.scale_factor() as f32;
+                        let shortcut = self.mouse.and_then(|(x,y)| visual.shortcut_at([live.config.width,live.config.height], [x*scale,y*scale]));
+                        if let Some(key) = shortcut {
+                            self.visual_key(el, Key::Character(&key.to_string()), false);
+                        } else if self.standalone {
+                            visual.wake();
+                        } else {
+                            self.visual_key(el, Key::Named(NamedKey::Escape), false);
+                        }
+                        return;
+                    }
+                    WindowEvent::MouseWheel { .. } => return,
+                    _ => {}
+                }
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 // The music outlives the window. Nothing playing means nothing to stay for, except the Mac's menu bar item.
-                if self.app.wants_music() || cfg!(target_os = "macos") {
+                if !self.standalone && !self.app.demo && (self.app.wants_music() || cfg!(target_os = "macos")) {
                     self.live = None;
                     self.focused = false;
                 } else {
@@ -403,9 +583,21 @@ impl ApplicationHandler for Player {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let command = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
+                #[cfg(feature = "subphase")]
+                if self.app.focus == app::Focus::None {
+                    if !command && !self.mods.alt_key() && self.visual_key(el, event.logical_key.as_ref(), event.repeat) {
+                        return;
+                    }
+                    if self.standalone {
+                        if command && matches!(event.logical_key.as_ref(), Key::Character("q" | "Q")) { el.exit(); }
+                        return;
+                    }
+                }
                 let input = match event.logical_key.as_ref() {
                     Key::Character(c) if command => c.chars().next().map(Input::Command),
                     Key::Named(NamedKey::Backspace) => Some(Input::Backspace),
+                    Key::Character(c) if event.repeat && c.eq_ignore_ascii_case("n") && self.app.focus == app::Focus::None => None,
+                    Key::Named(NamedKey::Enter) if event.repeat && self.app.drive.active => None,
                     Key::Named(NamedKey::Enter) => Some(Input::Enter),
                     Key::Named(NamedKey::Escape) => {
                         // Out of fullscreen before anything else, when nothing is being typed.
@@ -417,6 +609,8 @@ impl ApplicationHandler for Player {
                             Some(Input::Escape)
                         }
                     }
+                    Key::Named(NamedKey::ArrowLeft) => Some(Input::Left),
+                    Key::Named(NamedKey::ArrowRight) => Some(Input::Right),
                     Key::Named(NamedKey::ArrowUp) => Some(Input::Up),
                     Key::Named(NamedKey::ArrowDown) => Some(Input::Down),
                     Key::Named(NamedKey::F11) => {
@@ -431,6 +625,11 @@ impl ApplicationHandler for Player {
                         eprintln!("key {input:?} focus {:?}", self.app.focus);
                     }
                     let outcome = self.app.input(input);
+                    #[cfg(feature = "subphase")]
+                    if self.app.focus != app::Focus::None && let Some(live) = &mut self.live {
+                        live.visual = None;
+                        live.window.set_cursor_visible(true);
+                    }
                     self.outcome(el, outcome);
                 }
                 self.redraw_soon();
@@ -449,6 +648,10 @@ impl ApplicationHandler for Player {
                 }
                 if let Some(action) = self.cell().and_then(|(x, y)| self.hits.action_at(x, y).cloned()) {
                     self.app.act(action);
+                    #[cfg(feature = "subphase")]
+                    if let Some(source) = self.app.want_visual.take() {
+                        self.open_visual(source);
+                    }
                 } else {
                     self.app.focus = app::Focus::None;
                 }
@@ -484,8 +687,8 @@ impl ApplicationHandler for Player {
             if self.app.want_quit || self.quit_at.is_some_and(|q| now >= q) {
                 el.exit();
             }
-            if std::mem::take(&mut self.app.want_restart) {
-                self.restart();
+            if let Some(ready) = self.app.prepared.take() {
+                self.restart(ready);
             }
             if std::mem::take(&mut self.app.flip_window) {
                 // The bar's click: open it, bring it up, or put it away.
@@ -506,17 +709,26 @@ impl ApplicationHandler for Player {
                     None => self.open_window(el),
                 }
             }
+            #[cfg(all(target_os = "macos", feature = "subphase"))]
+            if let Some(source) = self.app.want_visual.take() {
+                self.open_visual(source);
+            }
             // The clock and the radio state run here, not in the paint, so they keep going while the window is hidden.
-            self.app.update();
+            if self.standalone { self.app.poll_events(); } else { self.app.update(); }
             #[cfg(target_os = "macos")]
-            {
+            if !self.standalone {
                 tray::Tray::poll(&mut self.app);
                 if let Some(t) = &mut self.tray {
                     t.update(&self.app);
                 }
             }
-            if self.demo {
-                self.app.radio.meter.push_demo(self.start.elapsed().as_secs_f32());
+            if self.app.demo && self.app.playing() {
+                // Each demo block contains 50 ms, even when drawing at 60 Hz.
+                let tick = self.start.elapsed().as_millis() as u64 / 50;
+                if tick >= self.demo_tick {
+                    self.push_demo_block(tick);
+                    self.demo_tick = tick + 1;
+                }
             }
             self.redraw_soon();
             self.next = now + self.frame_gap();
@@ -531,6 +743,7 @@ impl ApplicationHandler for Player {
 
 /// Demo meters as if they had been running for a while.
 fn warm_up(app: &mut App, t: f32) {
+    app.drive.distance = t * 2.0;
     for i in 0..512 {
         app.radio.meter.push_demo(t - (512 - i) as f32 * 0.05);
     }
@@ -541,6 +754,28 @@ fn warm_up(app: &mut App, t: f32) {
         screen::draw(&mut Grid::new(160, 60), app, &mut Hits::default());
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+#[cfg(feature = "subphase")]
+async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: Option<subphase::ColorMode>) -> Option<Vec<u8>> {
+    let mut app = App::demo();
+    app.saved.zoom = view.zoom;
+    app.drive.active = true;
+    app.drive.live_sky = true;
+    app.drive.sky_colour = mode;
+    app.drive.flux = flag("--flux");
+    app.drive.potato = flag("--potato");
+    warm_up(&mut app, t);
+    let mut pixels = vec![];
+    let (w, h) = frame(&mut app, &Font::load(), view.size, None, &mut Hits::default(), &mut pixels, &mut vec![]);
+    let show = visual::demo_at(t, scene, subphase::ColorMode::default());
+    let (pw, ph) = ((view.size.0 * view.scale) as u32, (view.size.1 * view.scale) as u32);
+    crt::render_offscreen(pw, ph, |crt, _, encoder, target| {
+        let mut sky = visual::Sky::new(crt, show);
+        let layer = sky.render(crt, encoder, app.drive.sky_mode(), false);
+        crt.upload_with_sky(w, h, &pixels, Some(layer));
+        crt.draw(target, encoder, view);
+    }).await
 }
 
 /// What the launcher sees when a player is running and not answering.
@@ -563,6 +798,41 @@ fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => return println!("{}", update::VERSION),
+        Some("--check-update") => return match update::latest() {
+            Ok(Some(v)) => println!("BLIKSEM {} installed. {v} available.", update::VERSION),
+            Ok(None) => println!("BLIKSEM {} is current.", update::VERSION),
+            Err(error) => {
+                eprintln!("Update check failed: {error}");
+                std::process::exit(1);
+            }
+        },
+        _ => {}
+    }
+    #[cfg(feature = "subphase")]
+    let mode = match arg("--color-mode").as_deref() {
+        None if !flag("--color-mode") => None,
+        Some("phosphor" | "amber") => Some(subphase::ColorMode::Phosphor),
+        Some("bleed") => Some(subphase::ColorMode::Bleed),
+        Some("unleashed") => Some(subphase::ColorMode::Unleashed),
+        _ => {
+            eprintln!("--color-mode expects phosphor (amber), bleed or unleashed");
+            std::process::exit(2);
+        }
+    };
+    let standalone = flag("--system");
+    if standalone {
+        if !cfg!(all(feature = "subphase", any(target_os = "linux", target_os = "macos"))) {
+            eprintln!("--system requires macOS or Linux and the subphase feature");
+            std::process::exit(2);
+        }
+        if std::env::args().nth(1).as_deref() != Some("--system") ||
+            ["--demo", "--play", "--stream", "--import-check", "--text", "--snap", "--bench"].iter().any(|f| flag(f)) {
+            eprintln!("usage: bliksem --system");
+            std::process::exit(2);
+        }
+    }
     match std::env::args().nth(1).as_deref() {
         Some(word @ ("export" | "import")) => match library::run(word) {
             Ok(reply) => return println!("{reply}"),
@@ -593,7 +863,7 @@ fn main() {
     let ask = match (&word, &how) {
         (Some(w), Some(h)) => Some(format!("{w} {h}")),
         (Some(w), None) => Some(w.clone()),
-        (None, _) => (!dev).then(|| "show".to_string()),
+        (None, _) => (!dev && !standalone).then(|| "show".to_string()),
     };
     let asked = match ask.as_deref().map(ctl::send) {
         Some(Ok(reply)) => {
@@ -621,7 +891,7 @@ fn main() {
         let size = size_arg();
         let (cols, rows) = grid_size(size, num("--zoom", 1.0));
         let mut app = App::demo();
-        slots_arg(&mut app);
+        demo_args(&mut app);
         warm_up(&mut app, num("--t", 1.0));
         let mut g = Grid::new(cols, rows);
         screen::draw(&mut g, &mut app, &mut Hits::default());
@@ -632,9 +902,23 @@ fn main() {
     if let Some(path) = arg("--snap") {
         let size = size_arg();
         let scale = num("--scale", 2.0);
+        #[cfg(feature = "subphase")]
+        if flag("--subphase") || flag("--flux") || (flag("--night-drive") && !flag("--classic-sky")) {
+            let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+            let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
+            let t = num("--t", 1.0);
+            let pixels = if flag("--night-drive") {
+                let view = crt::View { size, scale, zoom: num("--zoom", 1.0) };
+                pollster::block_on(drive_snapshot(view, t, scene, mode))
+            } else {
+                pollster::block_on(visual::snapshot(w, h, t, scene, mode.unwrap_or_default()))
+            }.expect("no gpu adapter");
+            image::RgbaImage::from_raw(w, h, pixels).unwrap().save(path).expect("write png");
+            return;
+        }
         let mut app = App::demo();
         app.saved.zoom = num("--zoom", 1.0);
-        slots_arg(&mut app);
+        demo_args(&mut app);
         warm_up(&mut app, num("--t", 1.0));
         let (font, mut fb, mut boot_fb) = (Font::load(), vec![], vec![]);
         let boot_age = arg("--boot").and_then(|v| v.parse().ok());
@@ -668,15 +952,22 @@ fn main() {
 
     let demo = flag("--demo");
     // Before anything that plays: no answer above doesn't mean no player. Only the lock says so.
-    // The demo plays nothing and takes no lock.
+    // Demo and standalone visuals never contact the running player or take its lock.
     if !demo && let Some(why) = asked && let Err(owner) = ctl::claim() {
         defer_to(&owner, why);
     }
     let el = EventLoop::new().expect("no event loop");
     // Wayland needs the display connection up front to create a surface.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
-    let mut opened = if demo { App::demo() } else { App::open() };
+    let mut opened = if standalone { App::visual_only() } else if demo { App::demo() } else { App::open() };
+    if !demo { opened.check_update(); }
     opened.stream_override = arg("--stream");
+    opened.drive.active = flag("--night-drive");
+    #[cfg(feature = "subphase")]
+    {
+        opened.drive.classic = flag("--classic-sky");
+        if opened.drive.active { opened.drive.sky_colour = mode; }
+    }
     if word.as_deref() == Some("window") {
         opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
     }
@@ -688,7 +979,16 @@ fn main() {
         hits: Hits::default(),
         fb: vec![],
         boot_fb: vec![],
-        demo,
+        standalone,
+        #[cfg(feature = "subphase")]
+        last_show: (flag("--potato") || flag("--flux") || mode.is_some()).then(|| {
+            let mut show = subphase::Show::default();
+            if !flag("--night-drive") { show.set_mode(mode.unwrap_or_default()); }
+            show.set_potato(flag("--potato"));
+            show.set_flux(flag("--flux"));
+            show
+        }),
+        demo_tick: 0,
         start: Instant::now(),
         frames: 0,
         captured: Instant::now(),
@@ -703,7 +1003,6 @@ fn main() {
         wants_window_at_start: true,
         focused: false,
         shown: Opens::default(),
-        exe: std::env::current_exe().expect("no path to myself"),
         #[cfg(target_os = "macos")]
         tray: None,
     };
@@ -731,7 +1030,7 @@ async fn bench(size: (f32, f32), scale: f32, zoom: f32, secs: f32) {
     let view = target.create_view(&Default::default());
     let (mut app, font, mut hits, mut boot_fb) = (App::demo(), Font::load(), Hits::default(), vec![]);
     app.saved.zoom = zoom;
-    slots_arg(&mut app);
+    demo_args(&mut app);
     let (start, mut fb, mut frames, mut paint_ms, mut total_ms) = (Instant::now(), vec![], 0u32, 0.0, 0.0);
     while start.elapsed().as_secs_f32() < secs {
         let t0 = Instant::now();
@@ -755,6 +1054,37 @@ mod tests {
     use super::*;
 
     /// The real render path with no window. Skips where the machine has no GPU adapter at all.
+    #[cfg(feature = "subphase")]
+    #[test]
+    fn night_drive_is_one_phosphor_even_at_the_drop() {
+        let view = crt::View { size: (960., 600.), scale: 1., zoom: 1. };
+        let Some(px) = pollster::block_on(drive_snapshot(view, 8., 0, None)) else { return };
+        let mut lit = 0;
+        for p in px.chunks_exact(4) {
+            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+            assert!((255 * g - 168 * r).abs() <= 255 && (255 * b - 31 * r).abs() <= 255, "off hue: {p:?}");
+            lit += usize::from(r > 120);
+        }
+        assert!(lit > 5000);
+    }
+
+    #[cfg(feature = "subphase")]
+    #[test]
+    fn night_drive_limits_colour_to_the_sky() {
+        let view = crt::View { size: (960., 600.), scale: 1., zoom: 1. };
+        let Some(pixels) = pollster::block_on(drive_snapshot(view, 8., 0, Some(subphase::ColorMode::Unleashed))) else { return };
+        let mut neon = 0;
+        for (i, p) in pixels.chunks_exact(4).enumerate() {
+            if p[2] > p[0] && p[2] > 40 {
+                let (x, y) = (i % 960, i / 960);
+                assert!(y > 50 && y < 265, "colour outside the sky at {x}, {y}");
+                assert!(!(620..870).contains(&x) || !(115..175).contains(&y), "sky on the sign");
+                neon += 1;
+            }
+        }
+        assert!(neon > 500);
+    }
+
     #[test]
     fn headless_render_has_black_corners_and_only_amber() {
         let (mut app, font, mut hits, mut fb, mut boot_fb) = (App::demo(), Font::load(), Hits::default(), vec![], vec![]);

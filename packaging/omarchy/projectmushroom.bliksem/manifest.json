@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "projectmushroom.bliksem",
   "name": "BLIKSEM",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "author": "Project Mushroom",
   "license": "MIT",
   "description": "DI.fm on an amber CRT: a bolt on the bar with the current track.",

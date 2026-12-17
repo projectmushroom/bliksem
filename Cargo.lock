@@ -333,7 +333,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bliksem"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -341,12 +341,20 @@ dependencies = [
  "fontdue",
  "image",
  "libc",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "plist",
  "pollster",
+ "ring",
  "rtrb",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "souvlaki",
+ "subphase",
  "symphonia",
  "tray-icon",
  "ureq",
@@ -2995,6 +3003,14 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
+name = "subphase"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "wgpu",
+]
 
 [[package]]
 name = "subtle"

@@ -6,14 +6,17 @@ struct U {
     scale: f32,     // device pixels per point
     zoom: f32,
     srgb: f32,      // 1 when the surface applies its own gamma
-    _pad: f32,
+    sky: f32,       // 0 no sky, 1 phosphor, 2 colour enabled
+    potato: f32,
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> u: U;
 
+@group(0) @binding(3) var sky: texture_2d<f32>;
+
 const TAU = 6.2831853;
-const CURVE = 0.045;
+override CURVE: f32;
 // Same padding and corner as ContentView: 18 at the sides and bottom, 30 at the top.
 const PAD = vec2f(18.0, 30.0);
 const PAD_TOTAL = vec2f(36.0, 48.0);
@@ -54,10 +57,13 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let p = (uv + 1.0) * 0.5 * u.size;
 
     let r = 2.0 * u.zoom;
-    var glow = screen(p + vec2f(r, 0.0)) + screen(p + vec2f(-r, 0.0)) + screen(p + vec2f(0.0, r)) + screen(p + vec2f(0.0, -r))
-        + screen(p + vec2f(r, r)) + screen(p + vec2f(-r, r)) + screen(p + vec2f(r, -r)) + screen(p + vec2f(-r, -r));
-    glow += (screen(p + vec2f(2.0 * r, 0.0)) + screen(p + vec2f(-2.0 * r, 0.0)) + screen(p + vec2f(0.0, 2.0 * r)) + screen(p + vec2f(0.0, -2.0 * r))) * 0.5;
-
+    var glow = screen(p + vec2f(r, 0.0)) + screen(p + vec2f(-r, 0.0)) + screen(p + vec2f(0.0, r)) + screen(p + vec2f(0.0, -r));
+    if u.potato > .5 {
+        glow *= 2.5;
+    } else {
+        glow += screen(p + vec2f(r, r)) + screen(p + vec2f(-r, r)) + screen(p + vec2f(r, -r)) + screen(p + vec2f(-r, -r));
+        glow += (screen(p + vec2f(2.0 * r, 0.0)) + screen(p + vec2f(-2.0 * r, 0.0)) + screen(p + vec2f(0.0, 2.0 * r)) + screen(p + vec2f(0.0, -2.0 * r))) * 0.5;
+    }
     var col = (screen(p) + glow * 0.07) * GAIN;
     // SwiftUI runs this on the flat layer, one value per device pixel, and bends afterwards. Doing it on the bent
     // position instead draws moire arcs across solid areas. Too fine to resolve means a flat dim on every display.
@@ -67,8 +73,23 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     col *= scan;
     let d = dot(uv, uv);
     col *= 1.0 - 0.22 * d * d;
-    // One phosphor: brightness tops out here. Clipping per channel would let green catch up and turn fills yellow.
+    var skyLight = vec3f(0.);
+    // The road, sign and dashboard are opaque. Bend the sky through the
+    // same glass, placing its focal point left of the exit sign.
+    let f = (p - PAD) / u.zoom;
+    if u.sky > 0.5 && all(f >= vec2f(0.)) && all(f < u.src) {
+        let mask = textureLoad(tex, vec2i(f), 0).a;
+        if mask < .8 {
+            let q = vec2f(.5 + (f.x/u.src.x - .415)*.81, mask * (255./200.));
+            let light = textureSampleLevel(sky, smp, q, 0.).rgb;
+            skyLight = light * (.98 - .16*d) * (.45 + .55*scan);
+        }
+    }
+    // Combine the glow and sky before clipping brightness. One phosphor
+    // keeps even the hottest pixels on the tube's exact amber tint.
+    if u.sky == 1.0 { col.r += skyLight.r; }
     col = min(col.r, 1.0) * vec3f(1.0, 168.0 / 255.0, 31.0 / 255.0);
+    if u.sky == 2.0 { col += skyLight; }
     if u.srgb > 0.5 { col = pow(max(col, vec3f(0.0)), vec3f(2.2)); }
     return vec4f(col, 1.0);
 }

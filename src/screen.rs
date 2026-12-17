@@ -45,11 +45,11 @@ fn len(s: &str) -> usize {
     s.chars().count()
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(crate) fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&str>) {
+pub(crate) fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&str>) {
     if w < 2 || h < 2 {
         return;
     }
@@ -67,7 +67,7 @@ fn boxed(g: &mut Grid, x: usize, y: usize, w: usize, h: usize, title: Option<&st
     g.put(x, y + h - 1, &format!("╚{}╝", "═".repeat(inner)), AMBER);
 }
 
-fn button(g: &mut Grid, hits: &mut Hits, x: usize, y: usize, label: &str, fg: Rgb, bg: Option<Rgb>, action: Action) {
+pub(crate) fn button(g: &mut Grid, hits: &mut Hits, x: usize, y: usize, label: &str, fg: Rgb, bg: Option<Rgb>, action: Action) {
     g.put_on(x, y, label, fg, bg);
     hits.click(x, y, len(label), action);
 }
@@ -376,7 +376,7 @@ const LED_ON: usize = 4;
 const LED_GAP: usize = 2;
 
 /// A hi-fi spectrum: LED ladders brightening towards the top, each with a cap that floats down after it.
-fn spectrum(g: &mut Grid, app: &mut App, r: Rect) {
+pub(crate) fn spectrum(g: &mut Grid, app: &mut App, r: Rect) {
     let (x, y, w, h) = pixels(r);
     if w == 0 || h == 0 {
         return;
@@ -646,11 +646,7 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     g.put_on(0, y, &" ".repeat(cols), BG, Some(AMBER));
 
     // Inverted against the bar, so a new version is the one thing on it that stands out.
-    let update = app.update.as_ref().map(|v| match (app.updating, app.update_failed) {
-        (true, _) => copy::UPDATING.to_string(),
-        (_, true) => copy::UPDATE_FAILED.to_string(),
-        _ => format!("[ {} {v} ]", copy::NEW_VERSION),
-    });
+    let update = (!app.demo || app.release.version().is_some()).then(|| app.release.label());
     let update_w = update.as_ref().map_or(0, |u| len(u) + 1);
     let opens = cfg!(target_os = "linux").then(|| format!("[ {} {} ]", copy::OPENS_AS, app.click_opens("").name().to_uppercase()));
     let opens_w = opens.as_ref().map_or(0, |o| len(o) + 1);
@@ -660,7 +656,8 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     }
     g.put_on(0, y, &left, BG, Some(AMBER));
     if let Some(label) = update.filter(|u| len(&left) + 1 + len(u) + 8 <= cols) {
-        button(g, hits, len(&left) + 1, y, &label, BRIGHT, Some(BG), Action::Update);
+        let (fg, bg) = if app.release.version().is_some() { (BRIGHT, BG) } else { (BG, AMBER) };
+        button(g, hits, len(&left) + 1, y, &label, fg, Some(bg), app.update_action());
     }
     // How the bar's click opens the window. Only Hyprland can do any of it.
     if let Some(label) = opens.filter(|_| cols >= len(&left) + update_w + opens_w + 9) {
@@ -688,6 +685,10 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
     if cols < 4 || rows < 3 {
         return None;
     }
+    if app.drive.active {
+        crate::drive::draw(g, app, hits);
+        return None;
+    }
     let side = 36.min((cols * 2 / 5).max(24)).min(cols);
     let right = cols - side;
     let body = rows - 1;
@@ -698,6 +699,19 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
     let mut art = None;
     if right >= 2 {
         boxed(g, side, 0, right, now_box, Some(copy::NOW));
+        if right >= 35 {
+            button(g, hits, cols - 19, 0, copy::DRIVE, BRIGHT, None, Action::NightDrive);
+        }
+        #[cfg(feature = "subphase")]
+        if right >= 55 {
+            use crate::visual::Source;
+            button(g, hits, cols - 40, 0, "[V RADIO]", BRIGHT, None, Action::Visual(Source::Radio));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            button(g, hits, cols - 30, 0, "[S SYSTEM]", BRIGHT, None, Action::Visual(Source::System));
+            if right >= 66 {
+                g.put(cols - 48, 0, " VISUAL ", AMBER);
+            }
+        }
         if now_box == NOW_ROWS + 2 {
             art = now_pane(g, app, hits, side + 1, 1, right - 2);
         }
@@ -788,6 +802,25 @@ mod tests {
         (r.x, r.y)
     }
 
+    #[cfg(all(feature = "subphase", any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn visual_buttons_work_without_a_key_and_leave_the_radio_idle() {
+        use crate::visual::Source;
+        let mut app = App::visual_only();
+        assert!(app.offline && app.key().is_empty() && app.current.is_none());
+        let mut hits = Hits::default();
+        draw(&mut Grid::new(93, 38), &mut app, &mut hits);
+        for source in [Source::System, Source::Radio] {
+            app.focus = Focus::Key;
+            let action = Action::Visual(source);
+            let (x, y) = cell_of(&hits, &action);
+            app.act(hits.action_at(x, y).unwrap().clone());
+            assert_eq!(app.want_visual.take(), Some(source));
+            assert_eq!(app.focus, Focus::None);
+            assert!(!app.wants_music());
+        }
+    }
+
     #[test]
     fn listening_controls_are_clickable_with_the_drawer_open() {
         let mut app = App::demo();
@@ -805,7 +838,7 @@ mod tests {
     fn screen_has_every_region_and_fits_the_grid() {
         let (g, ..) = drawn();
         let text = g.text();
-        for needle in ["╔═[ BLIKSEM ]", "╔═[ NOW PLAYING ]", " VU ", " WAVEFORM ", " WHAT THE FUCK WAS THAT ", "▼ FAVOURITES (3)", "playing techno", "[ STOP ]", "[ LIKE THIS SHIT ]", "DI.FM TECHNO", "Not A Real Track"] {
+        for needle in ["╔═[ BLIKSEM ]", "╔═[ NOW PLAYING ]", " VU ", " WAVEFORM ", " WHAT THE FUCK WAS THAT ", "▼ FAVOURITES (3)", "playing techno", "[ STOP ]", "[ LIKE THIS SHIT ]", "DI.FM TECHNO", "Underpass"] {
             assert!(text.contains(needle), "missing {needle}\n{text}");
         }
         assert!(text.lines().all(|l| l.chars().count() <= 132));
@@ -866,7 +899,7 @@ mod tests {
         let (mut g, mut hits) = (Grid::new(180, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         let t = g.text();
-        assert!(t.contains("Sample Name - Concrete"), "likes\n{t}");
+        assert!(t.contains("Null Sector - Concrete"), "likes\n{t}");
         assert!(t.contains(copy::NO_HEARD), "heard\n{t}");
         assert!(t.contains("2h0m on this channel") && t.contains("TECHNO"), "habits\n{t}");
         assert!(hits.clicks.iter().any(|(_, a)| matches!(a, Action::Unlike(1002))));
@@ -999,18 +1032,25 @@ mod tests {
         assert!(!g.text().contains(copy::NEW_VERSION), "nothing to say yet");
         assert!(!hits.clicks.iter().any(|(_, a)| *a == Action::Update));
 
-        app.update = Some("9.9.9".into());
+        app.demo = false;
+        app.release = crate::update::State::Current;
+        let (mut g, mut hits) = (Grid::new(93, 36), Hits::default());
+        draw(&mut g, &mut app, &mut hits);
+        let _ = cell_of(&hits, &Action::CheckUpdate);
+        assert!(g.text().contains(&app.release.label()));
+        assert!(!hits.clicks.iter().any(|(_, a)| *a == Action::Update));
+
+        app.release = crate::update::State::Available("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         let (x, y) = cell_of(&hits, &Action::Update);
-        assert!(g.text().lines().nth(y).unwrap().chars().skip(x).collect::<String>().starts_with("[ NEW SHIT 9.9.9 ]"), "{}", g.text());
+        assert!(g.text().lines().nth(y).unwrap().chars().skip(x).collect::<String>().starts_with("[ INSTALL 9.9.9 ]"), "{}", g.text());
 
-        app.updating = true;
+        app.release = crate::update::State::Installing("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         assert!(g.text().contains(copy::UPDATING));
-        app.updating = false;
-        app.update_failed = true;
+        app.release = crate::update::State::Failed("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         assert!(g.text().contains(copy::UPDATE_FAILED));

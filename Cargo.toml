@@ -1,9 +1,14 @@
 [package]
 name = "bliksem"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 
+[features]
+default = ["subphase"]
+subphase = ["dep:subphase", "subphase/pulse"]
+
 [dependencies]
+subphase = { path = "plugins/subphase", optional = true }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 cpal = "0.18.2"
@@ -19,10 +24,19 @@ ureq = "3.5.1"
 wgpu = "30.0.1"
 winit = "0.30.13"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ring = "0.17.14"
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 plist = "1"
 tray-icon = "0.26.1"
+objc2 = "0.6.5"
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDictionary", "NSValue", "NSString", "NSUUID", "objc2-core-foundation"] }
 
 [profile.release]
 strip = true

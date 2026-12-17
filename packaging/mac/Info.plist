@@ -8,10 +8,12 @@
     <key>CFBundleExecutable</key><string>Bliksem</string>
     <key>CFBundleIconFile</key><string>Bliksem</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleShortVersionString</key><string>0.7.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>BLIKSEM uses playback audio to animate the visualizer. Audio stays on this Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key>
     <dict>

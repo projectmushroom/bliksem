@@ -2,17 +2,22 @@
   <img src="docs/logo.png" alt="BLIKSEM" width="360">
 </p>
 
-<p align="center"><b>A DI.fm player on an amber CRT, because a normal music app is fucking boring.</b><br>
-One app for Mac and Omarchy Linux, in Rust.</p>
+<p align="center"><b>DI.fm techno radio on an amber CRT. A full-screen visualizer for whatever you play.</b><br>
+One app for Mac and Linux, in Rust.</p>
+
+<p align="center"><a href="https://github.com/projectmushroom/bliksem/releases/latest">Download BLIKSEM</a> · <a href="#install">Install</a> · <a href="#visualizer-only">Visualize desktop audio</a> · <a href="#updates">Updates</a></p>
 
 ![Oscilloscope and spectrum on Deep Tech](docs/scope-spectrum.jpg)
 
-The whole screen is a grid of characters in the IBM VGA ROM font, painted into a framebuffer and pushed through a CRT
+The radio screen is a grid of characters in the IBM VGA ROM font, painted into a framebuffer and pushed through a CRT
 shader: curved glass, phosphor glow, scanlines, vignette. One colour only, like a real amber tube, so everything is the
 same phosphor at a different brightness. Album art gets pixelated and turned amber too. All the copy lives in
 `src/copy.rs`, so tune the swearing there.
 
-You need a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
+[Visualize desktop audio](#visualizer-only) from a browser, music player or live set on Linux or macOS 14.2 and later. No account needed.
+Visuals start in amber. Press **M** for [colour](#colour-and-movement), **0** to restore amber, **G** for [Flux](#flux), **P** for Potato mode or **U** to [check for updates](#updates).
+
+Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
 
 | | |
@@ -23,29 +28,87 @@ your key will kick this one. BLIKSEM reconnects once, then tells you, rather tha
 
 ## Install
 
-**Omarchy:**
+**New in [0.7.0](https://github.com/projectmushroom/bliksem/releases/tag/v0.7.0)** — Subphase reacts to the radio or your desktop audio. Run Flux for a continuous fluid simulation, put the visuals behind the skyline in Night Drive, or switch on Potato mode for a lighter load. Everything starts in amber.
 
+| Platform | Get BLIKSEM 0.7.0 |
+|---|---|
+| Mac, Apple Silicon and Intel | [Universal DMG](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0.dmg) |
+| Linux, x86_64 and aarch64 | [Player and Omarchy plugin archive](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0-omarchy.tar.gz) |
+| Omarchy bar | [Install the plugin](#omarchy-bar-plugin) |
+
+**Upgrading from 0.6.0?** Quit the old player first. On Mac, replace the app in Applications. On Omarchy,
+run `omarchy plugin update projectmushroom.bliksem`. For a standalone Linux copy, replace the executable.
+Your saved key and library stay in place. From 0.7.0, both platforms can [update directly from GitHub](#updates).
+
+### Mac
+
+Download the DMG and drag BLIKSEM.app into Applications before opening it. The app is ad-hoc signed.
+If macOS blocks it, verify the download came from this project before allowing it in System Settings → Privacy & Security.
+First radio launch imports the old Swift app's key, favourites, likes and habits.
+
+To visualize music already playing on macOS 14.2 or later, run
+
+```sh
+open -n /Applications/BLIKSEM.app --args --system
 ```
+
+For terminal commands, use `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem` in place of `bliksem`.
+
+From source, run `packaging/mac/try-visuals.command` with rustup and Xcode Command Line Tools installed.
+Choose **1** for the silent Night Drive demo or **2** for system audio. The script builds
+`target/BLIKSEM.app` for Intel and Apple Silicon. Copy the app into Applications to keep it.
+
+### Omarchy bar plugin
+
+```sh
 omarchy plugin add https://github.com/projectmushroom/omarchy-bliksem.git --enable
 ```
 
-That puts a bolt on your bar. Click it, paste your listen key with `Ctrl+V`, press `Enter`, done. It needs no root and
-no Rust. Update with `omarchy plugin update projectmushroom.bliksem`, or just click `[ NEW SHIT x.y.z ]` in the player
-when it shows up. Remove with `omarchy plugin remove projectmushroom.bliksem`.
+That puts a bolt on your bar. Click it, paste your listen key with `Ctrl+V`, press `Enter`, done.
+The plugin includes x86_64 and aarch64 players and needs no root or Rust.
+If `bliksem` isn't on your `PATH`, use `~/.config/omarchy/plugins/projectmushroom.bliksem/bin/bliksem`.
 
-That repo holds the plugin and prebuilt players for x86_64 and aarch64; `dev/publish-plugin.sh` builds each natively and
-fills it from this one. To build from source instead, needing Rust and this repo, run
-`packaging/omarchy/install.sh`.
+The [in-app updater](#updates) updates the player. Run `omarchy plugin update projectmushroom.bliksem` to
+update the entire plugin, including the bar widget and launcher. Remove it with `omarchy plugin remove projectmushroom.bliksem`.
+To install the plugin from this checkout, run `packaging/omarchy/install.sh`.
 
-**Mac:** take the DMG from Releases. It is ad-hoc signed, so macOS will moan. After dragging it to Applications run
-`xattr -d com.apple.quarantine /Applications/BLIKSEM.app`. First launch imports the old Swift app's key, favourites,
-likes and habits. To build it yourself: `packaging/mac/build.sh`.
+### Standalone Linux
+
+The Linux archive includes the player for both architectures. To run it without the bar plugin, use these commands
+from the folder containing the download. This installs a separate copy under your home directory.
+
+```sh
+mkdir -p "$HOME/.local/bin" &&
+  player=$(mktemp "$HOME/.local/bin/bliksem-subphase.XXXXXXXX") &&
+  tar -xOzf BLIKSEM-0.7.0-omarchy.tar.gz "./bin/$(uname -m)/bliksem" > "$player" &&
+  chmod 755 "$player" &&
+  mv "$player" "$HOME/.local/bin/bliksem-subphase" &&
+  "$HOME/.local/bin/bliksem-subphase" --system --flux
+```
+
+System audio needs `pactl` and `parec` with PulseAudio or PipeWire’s PulseAudio service.
+Use `bliksem-subphase` anywhere the examples say `bliksem`.
+
+To build the same player from source, install Rust, pkg-config and ALSA development files, then run these commands from the repo root.
+
+```sh
+cargo build --release --locked
+install -Dm755 target/release/bliksem "$HOME/.local/bin/bliksem-subphase"
+~/.local/bin/bliksem-subphase --system --flux
+```
+
+For optional app shortcuts, put `~/.local/bin` on your `PATH` and copy `dev/bliksem-*.desktop` into
+`~/.local/share/applications/`. **BLIKSEM Flux** and **BLIKSEM Visualizer** run independently.
+**BLIKSEM Radio + Visuals** shares the radio lock. Quit an older player with **Ctrl+Q** first.
 
 ## Use
 
 | | |
 |---|---|
 | `Space` | play or stop |
+| `V` | visualize BLIKSEM playback or return to the player |
+| `S` | visualize system audio or switch between System and Radio |
+| `N` | switch between the terminal and Night Drive |
 | `↑` `↓` | hop channels |
 | `F`, `F11` | fullscreen, `Esc` to leave |
 | `Cmd`/`Ctrl` `+` `-` `0` | zoom |
@@ -66,6 +129,110 @@ on the player's status bar to make it a window, a window on a workspace of its o
 
 **From anywhere:** `bliksem toggle`, `next`, `prev`, `like`, `show`, `window`, `status`, `update`, `quit`. It also
 speaks MPRIS, so media keys and Omarchy's media widget just work.
+
+## Subphase
+
+| Eclipse in Phosphor (default) | Flux in Bleed (press M) |
+|---|---|
+| ![Amber beams and glowing arcs around a dark disc](docs/eclipse.png) | ![Two currents of violet and cyan dye flowing through amber](docs/flux.png) |
+
+Choose what drives the visuals in the **Now Playing** header. Keyboard shortcuts work when you’re outside a text field.
+
+- **V Radio** taps the player's own audio, including rewind. Space and the up/down arrows still control playback. There’s no second stream.
+- **S System** listens to the selected playback output. Press **O** to cycle through outputs and back to **Auto**, which follows the default. Pinning an output only changes what BLIKSEM monitors. If it disconnects, BLIKSEM waits for it to return.
+- Press **S** during visuals to switch feeds. Playback continues, so the system mix includes BLIKSEM if it is playing there. Stop it first if you only want the browser. The new input gets a fresh beat estimate and keeps your scene, colour mode and delay.
+- **V**, **Esc** or a click on the scene returns to the radio and releases the monitor. **F** toggles fullscreen. Move the pointer to reveal buttons or press **?** for shortcuts.
+
+### Visualizer only
+
+Start some music, then launch the visualizer. Add `--flux` for the fluid simulation or `--potato` for a lighter load. You can combine them.
+
+| Installation | Launch system visuals |
+|---|---|
+| Linux player on your PATH | `bliksem --system` |
+| Linux side-by-side build | `~/.local/bin/bliksem-subphase --system` |
+| Mac | `open -n /Applications/BLIKSEM.app --args --system` |
+
+This launch skips saved radio data, radio playback and the radio control socket. It can run alongside an existing player.
+Press **O** to cycle outputs, **?** for shortcuts and **Esc** or **Q** to quit.
+
+On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) on the selected device. Allow system audio recording when macOS asks. If the app stays silent, check System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it. Protected playback can be silent. The Mac menu bar also has **Radio visuals** and **System audio visuals**.
+
+On **Linux**, both system paths use the [same audio tools](#standalone-linux). Everything mixed into the selected output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
+
+### Flux
+
+Press **G** in the visualizer or Night Drive’s live sky. Flux keeps a fluid simulation running for as long as you leave it on. Two dyes travel in the current. Kicks spin up vortices, bass moves the broader wakes and the highs feed fine jets. The current also steers the jets, so an earlier kick can change the path of a later one. Breakdowns leave the field intact. There are no automatic scene cuts or bar resets.
+
+**R** starts a fresh fluid field. **G** returns to the previous scene and **1–5** select a scene directly. **M** and **P** still control colour and Potato mode. Night Drive starts in pure amber.
+
+Try `bliksem --demo --flux` for a silent demo. Add `--night-drive` to put Flux in the sky.
+Reproduce the Flux screenshot above with this command.
+
+```sh
+bliksem --flux --color-mode bleed --seed 303 --t 7.55 --size 720x450 --scale 1 --snap flux.png
+```
+
+Flux simulates the time from the start, so longer captures take longer to render.
+
+### The four-on-the-floor sequence
+
+Every live session starts with a new combination of proportions, speed, beam positions and accents. A 16-step pattern follows four detected kicks. High frequencies light selected sixteenth notes. In Auto, one position and one accent change after four kicks. After sixteen kicks the pattern is rewritten. The beams draw in during a breakdown and the bass return restarts the count. **A** holds the current scene and pattern while the music still drives them. These are estimated bars, so the first kick you catch may be in the middle of the DJ’s phrase.
+
+**P** switches Potato mode on or off in full-window visuals or Night Drive’s live sky. You can also start with `bliksem --system --potato` or `bliksem --demo --night-drive --potato`. It limits the scene to 480 × 300, simplifies the layers and glow, and targets 25 fps in the visualizer or 20 fps on the road. Audio analysis still runs in 10 ms windows. A wgpu graphics backend is required.
+
+### Colour and movement
+
+**Phosphor is the default.** All five scenes and Flux use the same amber and barrel curve as the terminal.
+Kicks, drops, automatic cuts and palette changes keep the screen amber until you opt into colour.
+
+Press **M** once for **Bleed**. As the music builds, colour breaks through and the glass gradually flattens.
+A returning kick can briefly fill the screen with colour. Press **M** again for **Unleashed**, a flat,
+full-colour image. A third press returns to Phosphor. **0** gets you straight back to amber from either mode.
+
+The full-window visualizer and Night Drive remember their modes separately for this session.
+To start in colour, pass `--color-mode bleed` or `--color-mode unleashed` when launching the app.
+For example, `bliksem --system --flux --color-mode bleed` starts Flux with reactive colour.
+With `--night-drive`, the option applies to the sky. The terminal always stays amber.
+
+| Key | While visuals are showing |
+|---|---|
+| 1–5 or ← → | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
+| G | Toggle Flux |
+| U | Check for updates in a live session. Press again at the install prompt to restart |
+| R | Shuffle the scene, geometry and palette, or restart Flux |
+| A | Switch between automatic cuts and holding this scene |
+| I | Cycle Drift, Drive and Peak |
+| P | Toggle Potato mode |
+| M | Cycle Phosphor → Bleed → Unleashed → Phosphor |
+| 0 | Return to amber immediately |
+| C | Cycle palettes without changing the colour mode |
+| [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
+
+The default build includes the optional `subphase` Cargo feature. Build with `cargo build --no-default-features` to leave it out.
+The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and output monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
+
+Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
+`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. Snapshots use a fixed seed for repeatability. Try `--seed 303`, `--seed 808` or `--seed 909` (default) at the same time to compare variations. Snapshots use the same `--color-mode` setting as live visuals. Both `phosphor` and `amber` select the default.
+
+## Night Drive
+
+![Night Drive with a live amber Subphase sky over the city](docs/night-drive-live.png)
+
+Press `N` or click `[ N NIGHT DRIVE ]` above Now Playing. Each channel has its own skyline.
+The road follows the estimated BPM and the lights pulse with the music. Click `[ FREEZE ]` to hold
+the scenery while the music and spectrum keep going.
+
+**Night Drive starts in Phosphor.** The entire CRT stays amber through every beat and drop. Press **M** or click **[M PHOSPHOR]** to cycle the sky through Bleed, Unleashed and back to Phosphor. Press **0** to restore amber. Only the sky can take on colour. The terminal bends the sky and city together in every mode.
+
+**B** switches between the live sky and the [original moon](docs/night-drive.png). **C** changes the palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
+
+Use `←` and `→` to read what's playing on other channels. Browsing uses DI's on-air data and leaves
+your stream and rewind buffer alone. Press `Enter` or click the sign to take the exit. Changing
+channels clears rewind as usual. The up and down keys still switch channels immediately.
+
+Press `N` to return to the terminal. Try it without a listen key with `cargo run --release -- --demo --night-drive`.
+The demo uses fictional tracks and simulated meters. It's silent. Add `--classic-sky` to start with the original moon.
 
 ## Listening controls
 
@@ -105,13 +272,13 @@ Your DI key, ListenBrainz token and settings stay local. Keep exports private be
 Import merges likes by track ID and keeps a separate counter for each device. Repeating a transfer adds no duplicate
 time. Removing a like on one device leaves it on the other, so importing from there can bring it back.
 Use the export commands to move data between independent installations. Copying a whole state file also copies its device ID.
-On Mac the executable inside the app is `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem`.
 
 ## Develop
 
 ```
 cargo test                         # fake DI server, silent output: no key, no sound, no window
 cargo run -- --demo                # the window with fake data, never connects
+cargo run -- --snap drive.png --night-drive --t 1.65 --scale 1  # render Night Drive
 cargo run -- --snap out.png        # render the real screen and shader to a PNG with no window
 cargo run -- --snap logo.png --boot 2 --size 560x440   # the boot bolt, as at the top of this page
 cargo run -- --text                # the screen as plain text
@@ -125,20 +292,42 @@ dev/hidden-cpu.sh                  # Omarchy release build, closed drawer, 30 se
 
 Use plain `cargo test`, not `--release`: release wraps integer overflow and hides the crashes.
 
+## Updates
+
+BLIKSEM checks [GitHub Releases](https://github.com/projectmushroom/bliksem/releases/latest) at launch and every
+six hours, including in `--system` mode. It only downloads the player and restarts when you choose to install.
+Demos and offline renders skip the checks. A source build can have the same version number as a published release.
+The updater only offers a higher stable version.
+
+- **Radio** — Click the version in the bottom bar to check again. When you see `[ INSTALL x.y.z ]`, click it to install and restart. On Mac you can also use the bolt menu.
+- **Visuals** — Press **U** to check or show the pending update. While the prompt is visible, press **U** again or click `[U INSTALL AND RESTART]` to confirm.
+- **Terminal** — `bliksem --version` prints the installed version. `bliksem --check-update` checks without starting the app. With the radio running, `bliksem status` includes the update state and `bliksem update` installs a known update or starts a check.
+
+| Check without opening a window | Command |
+|---|---|
+| Linux side-by-side build | `~/.local/bin/bliksem-subphase --check-update` |
+| Omarchy plugin | `~/.config/omarchy/plugins/projectmushroom.bliksem/bin/bliksem --check-update` |
+| Mac | `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem --check-update` |
+
+Install into a writable folder. Both platforms verify the release asset against GitHub's SHA-256 digest before
+unpacking it. If the new executable cannot start, BLIKSEM swaps the old one back. When a file or app is replaced,
+the previous version stays beside it in a hidden `.BLIKSEM-backup.*` folder.
+
+- **Linux** uses `/usr/bin/tar` to extract only the native x86_64 or aarch64 player, then checks its architecture and version. In a Git-managed Omarchy plugin, the new player lives alongside the bundled one as `bliksem.updated`. The launcher switches back to the bundled player when the plugin catches up.
+- **macOS** needs an installed BLIKSEM.app. The updater verifies the DMG, app signature, bundle ID, version and architecture before swapping the bundle. Builds remain ad-hoc signed.
+
 ## Releases
 
 Pull requests and main builds run tests on Mac and both Linux architectures. To build a local universal DMG,
-run `packaging/mac/dmg.sh 0.6.0` with the version in Cargo.toml. The script tests the updater against that image.
+run `packaging/mac/dmg.sh 0.7.0` with the version in Cargo.toml. The script tests the updater against that image.
 
 Pushing a matching `vX.Y.Z` tag runs the same checks, builds the universal DMG and both native Omarchy players,
 then publishes the DMG and plugin archive on GitHub. `packaging/mac/release.sh X.Y.Z` creates and pushes that tag.
 Set the Actions secret `OMARCHY_PLUGIN_TOKEN` with contents write access to `projectmushroom/omarchy-bliksem`
 to publish the plugin repository too. Without it, use the release archive or `dev/publish-plugin.sh` for that step.
 
-From 0.6, the Mac update button fetches the GitHub release, checks its SHA-256 digest and validates the app bundle.
-It swaps the installed app with the staged copy and restarts. A failed exec restores the old app. A successful update
-leaves the previous bundle in a hidden `.BLIKSEM-backup.*` directory beside the app. If staging fails, the release page
-opens for manual installation. Builds remain ad-hoc signed.
+The updater expects a stable release tagged `vX.Y.Z` with `BLIKSEM-X.Y.Z.dmg` and `BLIKSEM-X.Y.Z-omarchy.tar.gz`.
+For local tests, `BLIKSEM_UPDATE_URL` overrides the discovery endpoint and disables installation.
 
 ## When something goes wrong
 
