@@ -331,7 +331,8 @@ impl Player {
                     if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i") {
                         return true;
                     }
-                    if sky.show.key(&k) {live.window.request_redraw(); return true;}
+                    // M belongs to the road's own colour control.
+                    if k != "m" && sky.show.key(&k) {live.window.request_redraw(); return true;}
                 }
             }
             let source = match key {
@@ -407,16 +408,15 @@ impl Player {
                     show.reset_audio();
                     visual::Sky::new(&live.crt, show)
                 });
-                sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, self.app.drive.frozen || !self.app.playing());
-                self.app.drive.sky_mode = Some(sky.show.frame().mode.name());
-                Some(&sky.view)
+                let frozen = self.app.drive.frozen || !self.app.playing();
+                Some(sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, frozen, self.app.drive.sky_mode()))
             } else {
                 if let Some(sky) = live.sky.take() { self.last_show = Some(sky.show); }
-                self.app.drive.sky_mode = None;
                 None
             };
             #[cfg(not(feature = "subphase"))]
             let backdrop = None;
+            self.app.drive.live_sky = backdrop.is_some();
             let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
             live.crt.upload_with_sky(w, h, &self.fb, backdrop);
             live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
@@ -750,20 +750,21 @@ fn warm_up(app: &mut App, t: f32) {
 }
 
 #[cfg(feature = "subphase")]
-async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: subphase::ColorMode) -> Option<Vec<u8>> {
+async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: Option<subphase::ColorMode>) -> Option<Vec<u8>> {
     let mut app = App::demo();
     app.saved.zoom = view.zoom;
     app.drive.active = true;
-    app.drive.sky_mode = Some(mode.name());
+    app.drive.live_sky = true;
+    app.drive.sky_colour = mode;
     warm_up(&mut app, t);
     let mut pixels = vec![];
     let (w, h) = frame(&mut app, &Font::load(), view.size, None, &mut Hits::default(), &mut pixels, &mut vec![]);
-    let show = visual::demo_at(t, scene, mode);
+    let show = visual::demo_at(t, scene, subphase::ColorMode::default());
     let (pw, ph) = ((view.size.0 * view.scale) as u32, (view.size.1 * view.scale) as u32);
     crt::render_offscreen(pw, ph, |crt, _, encoder, target| {
         let mut sky = visual::Sky::new(crt, show);
-        sky.render(crt, encoder);
-        crt.upload_with_sky(w, h, &pixels, Some(&sky.view));
+        let layer = sky.render(crt, encoder, app.drive.sky_mode(), false);
+        crt.upload_with_sky(w, h, &pixels, Some(layer));
         crt.draw(target, encoder, view);
     }).await
 }
@@ -874,9 +875,10 @@ fn main() {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
             let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
             let mode = match arg("--color-mode").as_deref() {
-                None | Some("bleed") => subphase::ColorMode::Bleed,
-                Some("phosphor") => subphase::ColorMode::Phosphor,
-                Some("unleashed") => subphase::ColorMode::Unleashed,
+                None => None,
+                Some("bleed") => Some(subphase::ColorMode::Bleed),
+                Some("phosphor") => Some(subphase::ColorMode::Phosphor),
+                Some("unleashed") => Some(subphase::ColorMode::Unleashed),
                 _ => {
                     eprintln!("--color-mode expects bleed, phosphor or unleashed");
                     std::process::exit(2);
@@ -887,7 +889,7 @@ fn main() {
                 let view = crt::View { size, scale, zoom: num("--zoom", 1.0) };
                 pollster::block_on(drive_snapshot(view, t, scene, mode))
             } else {
-                pollster::block_on(visual::snapshot(w, h, t, scene, mode))
+                pollster::block_on(visual::snapshot(w, h, t, scene, mode.unwrap_or_default()))
             }.expect("no gpu adapter");
             image::RgbaImage::from_raw(w, h, pixels).unwrap().save(path).expect("write png");
             return;
@@ -1023,9 +1025,23 @@ mod tests {
     /// The real render path with no window. Skips where the machine has no GPU adapter at all.
     #[cfg(feature = "subphase")]
     #[test]
+    fn night_drive_is_one_phosphor_even_at_the_drop() {
+        let view = crt::View { size: (960., 600.), scale: 1., zoom: 1. };
+        let Some(px) = pollster::block_on(drive_snapshot(view, 8., 0, None)) else { return };
+        let mut lit = 0;
+        for p in px.chunks_exact(4) {
+            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+            assert!((255 * g - 168 * r).abs() <= 255 && (255 * b - 31 * r).abs() <= 255, "off hue: {p:?}");
+            lit += usize::from(r > 120);
+        }
+        assert!(lit > 5000);
+    }
+
+    #[cfg(feature = "subphase")]
+    #[test]
     fn night_drive_limits_colour_to_the_sky() {
         let view = crt::View { size: (960., 600.), scale: 1., zoom: 1. };
-        let Some(pixels) = pollster::block_on(drive_snapshot(view, 8., 0, subphase::ColorMode::Unleashed)) else { return };
+        let Some(pixels) = pollster::block_on(drive_snapshot(view, 8., 0, Some(subphase::ColorMode::Unleashed))) else { return };
         let mut neon = 0;
         for (i, p) in pixels.chunks_exact(4).enumerate() {
             if p[2] > p[0] && p[2] > 40 {

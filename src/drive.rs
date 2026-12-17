@@ -14,7 +14,10 @@ pub struct Drive {
     #[cfg(feature = "subphase")]
     pub classic: bool,
     /// Set only when the renderer supplies a live sky texture.
-    pub sky_mode: Option<&'static str>,
+    pub live_sky: bool,
+    /// An explicit Night Drive choice never changes the full-window show.
+    #[cfg(feature = "subphase")]
+    pub sky_colour: Option<subphase::ColorMode>,
     /// Channel and track shown on the sign. Never tune a replacement track from a stale click.
     pub exit: Option<(i64, i64)>,
     pub distance: f32,
@@ -54,6 +57,21 @@ impl App {
 }
 
 impl Drive {
+    #[cfg(feature = "subphase")]
+    pub fn sky_mode(&self) -> subphase::ColorMode {
+        self.sky_colour.unwrap_or(subphase::ColorMode::Phosphor)
+    }
+
+    #[cfg(feature = "subphase")]
+    pub fn cycle_sky_mode(&mut self) {
+        use subphase::ColorMode::*;
+        self.sky_colour = Some(match self.sky_mode() {
+            Phosphor => Bleed,
+            Bleed => Unleashed,
+            Unleashed => Phosphor,
+        });
+    }
+
     fn step(&mut self, playing: bool, levels: &[f32], now: Instant) {
         let dt = self.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
         self.tempo = if playing { crate::meter::bpm(levels) } else { None };
@@ -174,8 +192,13 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
     if g.cols >= 54 {
         let label = if app.drive.classic { "[B SKY OFF]" } else { "[B SKY ON]" };
         button(g, hits, 24, 0, label, BRIGHT, None, Action::Sky);
-        if g.cols >= 73 && let Some(mode) = app.drive.sky_mode {
-            g.put(36, 0, &format!("M {}  C RGB", mode.to_uppercase()), AMBER);
+        if g.cols >= 65 && !app.drive.classic {
+            let mode = app.drive.sky_mode();
+            let label = format!("[M {}]", mode.name().to_uppercase());
+            button(g, hits, 36, 0, &label, BRIGHT, None, Action::SkyMode);
+            if mode != subphase::ColorMode::Phosphor && g.cols >= 73 {
+                g.put(51, 0, "C RGB", AMBER);
+            }
         }
         if g.cols >= 88 {
             button(g, hits, g.cols - back.len() - 14, 0, "[V VISUAL]", BRIGHT, None, Action::Visual(crate::visual::Source::Radio));
@@ -318,6 +341,28 @@ mod tests {
         app.input(Input::Escape);
         assert!(!app.drive.active);
         assert!(app.playing());
+    }
+
+    #[cfg(feature = "subphase")]
+    #[test]
+    fn night_drive_colour_is_an_explicit_choice() {
+        use subphase::ColorMode::*;
+        let mut app = App::demo();
+        app.input(Input::Text("n".into()));
+        let (g, hits) = render(&mut app, 93, 38);
+        assert!(g.text().contains("[M PHOSPHOR]"));
+        assert!(!g.text().contains("RGB"));
+        let (rect, _) = hits.clicks.iter().find(|(_, a)| *a == Action::SkyMode).unwrap();
+        app.act(hits.action_at(rect.x, rect.y).unwrap().clone());
+        assert_eq!(app.drive.sky_mode(), Bleed);
+        app.input(Input::Text("M".into()));
+        assert_eq!(app.drive.sky_mode(), Unleashed);
+        app.input(Input::Text("b".into()));
+        app.input(Input::Text("m".into()));
+        assert_eq!(app.drive.sky_mode(), Unleashed, "classic sky ignores M");
+        app.input(Input::Text("b".into()));
+        app.input(Input::Text("m".into()));
+        assert_eq!(app.drive.sky_mode(), Phosphor);
     }
 
     #[test]

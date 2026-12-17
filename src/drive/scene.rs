@@ -225,7 +225,7 @@ impl Scene {
 
 pub(super) fn paint(out: &mut [u8], width: usize, layout: &Layout, drive: &Drive, id: i64) {
     let mut scene = Scene { pixels: vec![0; (W * H) as usize], seed: id as u32, sky: None };
-    scene.city(drive.pulse, drive.sky_mode.is_some());
+    scene.city(drive.pulse, drive.live_sky);
     scene.road(drive.distance, drive.pulse);
     scene.coupe(drive.pulse);
     let top = layout.top * CELL_H;

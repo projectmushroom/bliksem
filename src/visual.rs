@@ -201,7 +201,8 @@ impl Visual {
 /// Retaining the last texture lets Freeze stop the sky without pausing the radio.
 pub struct Sky {
     pub show: Show,
-    pub view: wgpu::TextureView,
+    view: wgpu::TextureView,
+    rendered_mode: Option<ColorMode>,
     gpu: Renderer,
     last: Option<Instant>,
     cursor: usize,
@@ -234,6 +235,7 @@ impl Sky {
         Self {
             show,
             view,
+            rendered_mode: None,
             gpu: Renderer::new(&crt.device, format),
             last: None,
             cursor: 0,
@@ -247,26 +249,42 @@ impl Sky {
         crt: &Crt,
         encoder: &mut wgpu::CommandEncoder,
         frozen: bool,
-    ) {
+        mode: ColorMode,
+    ) -> crate::crt::SkyLayer<'_> {
         let now = Instant::now();
         let dt = self
             .last
             .replace(now)
             .map(|previous| now.duration_since(previous).as_secs_f32());
-        if frozen && dt.is_some() {
-            return;
+        if !frozen {
+            let rate = meter.fresh(&mut self.cursor, &mut self.samples);
+            self.show
+                .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
+            self.show.advance(dt.unwrap_or_default());
         }
-        let rate = meter.fresh(&mut self.cursor, &mut self.samples);
-        self.show
-            .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
-        self.show.advance(dt.unwrap_or_default());
-        self.render(crt, encoder);
+        self.render(crt, encoder, mode, frozen)
     }
 
-    pub fn render(&mut self, crt: &Crt, encoder: &mut wgpu::CommandEncoder) {
-        let frame = self.show.frame();
-        self.gpu
-            .draw(&crt.queue, encoder, &self.view, Self::SIZE, frame, None);
+    pub fn render(
+        &mut self,
+        crt: &Crt,
+        encoder: &mut wgpu::CommandEncoder,
+        mode: ColorMode,
+        frozen: bool,
+    ) -> crate::crt::SkyLayer<'_> {
+        if !frozen || self.rendered_mode != Some(mode) {
+            // Override only this frame. Expanding to the full show restores
+            // its own colour mode, including Bleed on the first visit.
+            let mut frame = self.show.frame();
+            frame.mode = mode;
+            self.gpu
+                .draw(&crt.queue, encoder, &self.view, Self::SIZE, frame, None);
+            self.rendered_mode = Some(mode);
+        }
+        crate::crt::SkyLayer {
+            texture: &self.view,
+            colour: mode != ColorMode::Phosphor,
+        }
     }
 }
 

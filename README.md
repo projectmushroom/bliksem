@@ -91,7 +91,7 @@ On **Linux**, both system paths use `pactl` and `parec` from libpulse with Pulse
 
 ### Colour and movement
 
-**Bleed** is the default. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
+**Bleed** is the default for full-window visuals. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
 
 | Key | While visuals are showing |
 |---|---|
@@ -113,13 +113,15 @@ For the local launchers, install `dev/bliksem-*.desktop` under `~/.local/share/a
 
 ## Night Drive
 
-![Night Drive with a live Subphase sky over the city](docs/night-drive-live.png)
+![Night Drive with a live amber Subphase sky over the city](docs/night-drive-live.png)
 
 Press `N` or click `[ N NIGHT DRIVE ]` above Now Playing. Each channel has its own skyline.
 The road follows the estimated BPM and the lights pulse with the music. Click `[ FREEZE ]` to hold
 the scenery while the music and spectrum keep going.
 
-With Subphase enabled, the radio drives a second layer behind the skyline. **B** switches between this and the [original moon](docs/night-drive.png). **M** cycles colour modes, **C** changes palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
+**Night Drive starts in Phosphor.** The entire CRT stays amber through every beat and drop. Press **M** or click **[M PHOSPHOR]** to cycle the sky through Bleed, Unleashed and back to Phosphor. Only the sky can take on colour. Your choice stays separate from full-window visuals and resets on launch.
+
+**B** switches between the live sky and the [original moon](docs/night-drive.png). **C** changes the palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
 
 Use `←` and `→` to read what's playing on other channels. Browsing uses DI's on-air data and leaves
 your stream and rewind buffer alone. Press `Enter` or click the sign to take the exit. Changing

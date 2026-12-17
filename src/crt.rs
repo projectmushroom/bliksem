@@ -31,10 +31,16 @@ pub struct Crt {
     srgb: bool,
 }
 
+pub struct SkyLayer<'a> {
+    pub texture: &'a wgpu::TextureView,
+    pub colour: bool,
+}
+
 struct Source {
     texture: wgpu::Texture,
     bind: wgpu::BindGroup,
     sky: Option<wgpu::TextureView>,
+    sky_colour: bool,
     size: (u32, u32),
 }
 
@@ -119,7 +125,8 @@ impl Crt {
         self.upload_with_sky(width, height, rgba, None);
     }
 
-    pub fn upload_with_sky(&mut self, width: u32, height: u32, rgba: &[u8], sky: Option<&wgpu::TextureView>) {
+    pub fn upload_with_sky(&mut self, width: u32, height: u32, rgba: &[u8], layer: Option<SkyLayer<'_>>) {
+        let sky = layer.as_ref().map(|s| s.texture);
         if self.source.as_ref().is_none_or(|s| s.size != (width, height) || s.sky.as_ref() != sky) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("screen"),
@@ -143,9 +150,10 @@ impl Crt {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky.unwrap_or(&view)) },
                 ],
             });
-            self.source = Some(Source { texture, bind, sky: sky.cloned(), size: (width, height) });
+            self.source = Some(Source { texture, bind, sky: sky.cloned(), sky_colour: false, size: (width, height) });
         }
-        let source = self.source.as_ref().unwrap();
+        let source = self.source.as_mut().unwrap();
+        source.sky_colour = layer.is_some_and(|s| s.colour);
         self.queue.write_texture(
             source.texture.as_image_copy(),
             rgba,
@@ -166,7 +174,7 @@ impl Crt {
                 scale: view.scale,
                 zoom: view.zoom,
                 srgb: if self.srgb { 1.0 } else { 0.0 },
-                sky: if source.sky.is_some() { 1.0 } else { 0.0 },
+                sky: if source.sky_colour { 2.0 } else if source.sky.is_some() { 1.0 } else { 0.0 },
             }),
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

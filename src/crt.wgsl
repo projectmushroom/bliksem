@@ -6,7 +6,7 @@ struct U {
     scale: f32,     // device pixels per point
     zoom: f32,
     srgb: f32,      // 1 when the surface applies its own gamma
-    sky: f32,
+    sky: f32,       // 0 no sky, 1 phosphor, 2 colour enabled
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -69,8 +69,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     col *= scan;
     let d = dot(uv, uv);
     col *= 1.0 - 0.22 * d * d;
-    // One phosphor: brightness tops out here. Clipping per channel would let green catch up and turn fills yellow.
-    col = min(col.r, 1.0) * vec3f(1.0, 168.0 / 255.0, 31.0 / 255.0);
+    var skyLight = vec3f(0.);
     // The road, sign and dashboard are opaque. Bend the sky through the
     // same glass, placing its focal point left of the exit sign.
     let f = (p - PAD) / u.zoom;
@@ -79,9 +78,14 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         if mask < .8 {
             let q = vec2f(.5 + (f.x/u.src.x - .415)*.81, mask * (255./200.));
             let light = textureSampleLevel(sky, smp, q, 0.).rgb;
-            col += light * (.98 - .16*d) * (.45 + .55*scan);
+            skyLight = light * (.98 - .16*d) * (.45 + .55*scan);
         }
     }
+    // Combine the glow and sky before clipping brightness. One phosphor
+    // keeps even the hottest pixels on the tube's exact amber tint.
+    if u.sky == 1.0 { col.r += skyLight.r; }
+    col = min(col.r, 1.0) * vec3f(1.0, 168.0 / 255.0, 31.0 / 255.0);
+    if u.sky == 2.0 { col += skyLight; }
     if u.srgb > 0.5 { col = pow(max(col, vec3f(0.0)), vec3f(2.2)); }
     return vec4f(col, 1.0);
 }

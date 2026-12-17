@@ -328,6 +328,8 @@ pub enum Action {
     NightDrive,
     #[cfg(feature = "subphase")]
     Sky,
+    #[cfg(feature = "subphase")]
+    SkyMode,
     Freeze,
     Browse(i32),
     TakeExit(i64, i64),
@@ -1254,6 +1256,8 @@ impl App {
             Action::Visual(source) => self.want_visual = Some(source),
             #[cfg(feature = "subphase")]
             Action::Sky => self.drive.classic = !self.drive.classic,
+            #[cfg(feature = "subphase")]
+            Action::SkyMode => self.drive.cycle_sky_mode(),
             Action::NightDrive => {
                 self.drive.active = !self.drive.active;
                 self.drive.exit = None;
@@ -1404,6 +1408,8 @@ impl App {
             Input::Text(t) if t.eq_ignore_ascii_case("n") => self.act(Action::NightDrive),
             #[cfg(feature = "subphase")]
             Input::Text(t) if self.drive.active && t.eq_ignore_ascii_case("b") => self.act(Action::Sky),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && !self.drive.classic && t.eq_ignore_ascii_case("m") => self.act(Action::SkyMode),
             Input::Escape if self.drive.active => self.act(Action::NightDrive),
             Input::Left if self.drive.active => self.act(Action::Browse(-1)),
             Input::Right if self.drive.active => self.act(Action::Browse(1)),
