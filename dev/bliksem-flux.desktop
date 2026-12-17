@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BLIKSEM Flux
+Comment=Let desktop music drive a continuously evolving fluid
+Exec=bliksem-subphase --system --flux
+Icon=subphase
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=music;techno;visualizer;system audio;subphase;fluid;

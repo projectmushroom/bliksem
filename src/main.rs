@@ -5,6 +5,7 @@
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
 //!   bliksem --system                         system playback visualizer, no radio or listen key
+//!   --flux                                   continuous fluid visualizer (G)
 //!   --potato                                 reduce visualizer resolution, layers and redraw rate
 //!   bliksem --demo                           fake data and fake meters, never connects
 //!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
@@ -304,7 +305,7 @@ impl Player {
             return;
         }
         #[cfg(feature = "subphase")]
-        if flag("--subphase") && self.app.focus == app::Focus::None {
+        if (flag("--subphase") || (flag("--flux") && !self.app.drive.active)) && self.app.focus == app::Focus::None {
             self.open_visual(visual::Source::Radio);
         }
     }
@@ -329,11 +330,11 @@ impl Player {
                 if repeat && c.eq_ignore_ascii_case("b") {return true;}
                 if let Some(sky) = &mut live.sky {
                     let k = c.to_ascii_lowercase();
-                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p") {
+                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p" | "g") {
                         return true;
                     }
                     // M belongs to the road's own colour control.
-                    if k != "m" && sky.show.key(&k) {live.window.request_redraw(); return true;}
+                    if k != "m" && sky.key(&k) {live.window.request_redraw(); return true;}
                 }
             }
             let source = match key {
@@ -409,6 +410,7 @@ impl Player {
                     show.reset_audio();
                     visual::Sky::new(&live.crt, show)
                 });
+                self.app.drive.flux = sky.show.flux();
                 self.app.drive.potato = sky.show.frame().potato;
                 let frozen = self.app.drive.frozen || !self.app.playing();
                 Some(sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, frozen, self.app.drive.sky_mode()))
@@ -760,6 +762,7 @@ async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: Option<subp
     app.drive.active = true;
     app.drive.live_sky = true;
     app.drive.sky_colour = mode;
+    app.drive.flux = flag("--flux");
     app.drive.potato = flag("--potato");
     warm_up(&mut app, t);
     let mut pixels = vec![];
@@ -876,7 +879,7 @@ fn main() {
         let size = size_arg();
         let scale = num("--scale", 2.0);
         #[cfg(feature = "subphase")]
-        if flag("--subphase") || (flag("--night-drive") && !flag("--classic-sky")) {
+        if flag("--subphase") || flag("--flux") || (flag("--night-drive") && !flag("--classic-sky")) {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
             let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
             let mode = match arg("--color-mode").as_deref() {
@@ -960,9 +963,10 @@ fn main() {
         boot_fb: vec![],
         standalone,
         #[cfg(feature = "subphase")]
-        last_show: flag("--potato").then(|| {
+        last_show: (flag("--potato") || flag("--flux")).then(|| {
             let mut show = subphase::Show::default();
-            show.set_potato(true);
+            show.set_potato(flag("--potato"));
+            show.set_flux(flag("--flux"));
             show
         }),
         demo_tick: 0,

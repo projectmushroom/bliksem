@@ -7,6 +7,7 @@ mod capture;
 pub use capture::Capture;
 mod color;
 mod demo;
+mod flux;
 mod groove;
 mod hud;
 mod render;
@@ -19,7 +20,7 @@ pub use render::Renderer;
 pub const SCENES: [&str; 5] = ["Eclipse", "Slipstream", "Acid Bloom", "Silk", "Reactor"];
 pub const MODES: [&str; 3] = ["Drift", "Drive", "Peak"];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Frame {
     pub audio: Audio,
     pub scene: usize,
@@ -29,6 +30,8 @@ pub struct Frame {
     pub palette: usize,
     pub intensity: usize,
     pub potato: bool,
+    flux_id: u64,
+    ink: Option<std::sync::Arc<Vec<u8>>>,
     groove: [f32; 4],
     rig: [f32; 4],
     time: f64,
@@ -64,6 +67,7 @@ pub struct Show {
     delay: u16,
     cues: u64,
     pattern: groove::Pattern,
+    fluid: Option<flux::Flux>,
     random: u64,
     stale: f32,
     demo_clock: f64,
@@ -83,6 +87,7 @@ impl Show {
         // together, even when the sequencer changes the pattern.
         let rig = [(); 4].map(|_| (roll(&mut random) >> 40) as f32 / 16777216.);
         Self {
+            fluid: None,
             pattern: groove::Pattern::new(roll(&mut random)),
             analysis: Default::default(),
             bleed: Default::default(),
@@ -119,7 +124,7 @@ impl Show {
         self.demo_clock = 0.;
     }
     pub fn frame(&self) -> Frame {
-        self.frame
+        self.frame.clone()
     }
     pub fn delay(&self) -> u16 {
         self.delay
@@ -145,7 +150,31 @@ impl Show {
     pub fn set_intensity(&mut self, index: usize) {
         self.frame.intensity = index.min(2);
     }
+    pub fn flux(&self) -> bool {
+        self.fluid.is_some()
+    }
+    pub fn set_flux(&mut self, enabled: bool) {
+        if enabled == self.flux() {
+            return;
+        }
+        if enabled {
+            self.reseed_flux();
+        } else {
+            self.fluid = None;
+            self.frame.ink = None;
+            self.frame.flux_id = 0;
+        }
+    }
+    fn reseed_flux(&mut self) {
+        self.frame.flux_id = roll(&mut self.random);
+        let mut fluid = flux::Flux::new(self.frame.flux_id);
+        let mut ink = Default::default();
+        fluid.advance(0., Audio::default(), false, &mut ink);
+        self.frame.ink = Some(ink);
+        self.fluid = Some(fluid);
+    }
     pub fn select(&mut self, index: usize) {
+        self.set_flux(false);
         self.frame.scene = index % SCENES.len();
         self.frame.change = 1.;
         self.cues = 0;
@@ -155,6 +184,10 @@ impl Show {
         self.pattern = groove::Pattern::new(roll(&mut self.random));
     }
     pub fn shuffle(&mut self) {
+        if self.flux() {
+            self.reseed_flux();
+            return;
+        }
         self.new_pattern();
         // Keep monochrome available on C, but don't roll it on an automatic drop.
         self.frame.palette = roll(&mut self.random) as usize % 4;
@@ -167,10 +200,11 @@ impl Show {
             "1" | "2" | "3" | "4" | "5" => self.select((key.as_bytes()[0] - b'1') as usize),
             "left" => self.select(self.frame.scene + 4),
             "right" => self.select(self.frame.scene + 1),
-            "a" => {
+            "a" if !self.flux() => {
                 self.automatic = !self.automatic;
                 self.cues = 0;
             }
+            "g" => self.set_flux(!self.flux()),
             "m" => self.set_mode(self.frame.mode.next()),
             "c" => self.frame.palette = (self.frame.palette + 1) % 5,
             "i" => self.set_intensity((self.frame.intensity + 1) % 3),
@@ -199,7 +233,8 @@ impl Show {
         self.advance(dt)
     }
     fn step(&mut self, dt: f32, a: Audio) -> Frame {
-        if a.beats > self.frame.audio.beats && self.automatic {
+        let beat = a.beats > self.frame.audio.beats;
+        if beat && self.automatic && !self.flux() {
             self.cues += 1;
             if (self.cues > 64 && a.phrase_beat.is_multiple_of(4))
                 || (self.cues >= 24 && a.phrase_beat == 0 && a.drop > 0.)
@@ -213,20 +248,25 @@ impl Show {
         }
         let f = &mut self.frame;
         f.audio = a;
-        f.groove = self.pattern.play(a);
+        if let (Some(fluid), Some(ink)) = (&mut self.fluid, &mut f.ink) {
+            let rate = [0.64, 1., 1.26][f.intensity];
+            fluid.advance(dt.clamp(0., 0.1) * rate, a, beat, ink);
+        } else {
+            f.groove = self.pattern.play(a);
+        }
         f.dt = dt.clamp(0., 0.1);
         (f.bleed, f.drop_age) = self.bleed.step(a, f.dt);
         let step = f.dt * [0.47, 1., 1.42][f.intensity];
         f.time += (step * if a.live { 1. } else { 0.36 }) as f64;
         f.motion += (step * (0.22 + 0.61 * a.body + 0.7 * a.bass + 1.3 * a.kick)) as f64;
         f.change *= (-5. * f.dt).exp();
-        *f
+        f.clone()
     }
 }
 
 impl Show {
     pub fn status(&self, source: &str) -> String {
-        let f = self.frame;
+        let f = &self.frame;
         let tempo = if f.audio.bpm == 0 {
             "---".to_owned()
         } else {
@@ -236,8 +276,14 @@ impl Show {
             "{} {} {} {} {} {}BPM {}MS",
             source,
             f.mode.name(),
-            SCENES[f.scene],
-            if self.automatic { "AUTO" } else { "HOLD" },
+            if self.flux() { "FLUX" } else { SCENES[f.scene] },
+            if self.flux() {
+                "LIVE"
+            } else if self.automatic {
+                "AUTO"
+            } else {
+                "HOLD"
+            },
             if f.potato {
                 "POTATO"
             } else {

@@ -89,6 +89,16 @@ On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://d
 
 On **Linux**, both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeWire’s PulseAudio service. Everything mixed into that output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
 
+### Flux
+
+Press **G** in the visualizer or Night Drive’s live sky. Flux keeps a fluid simulation running for as long as you leave it on. Two dyes travel in the current. Kicks spin up vortices, bass moves the broader wakes and the highs feed fine jets. The current also steers the jets, so an earlier kick can change the path of a later one. Breakdowns leave the field intact. There are no automatic scene cuts or bar resets.
+
+**R** starts a fresh fluid field. **G** returns to the previous scene and **1–5** select a scene directly. **M** and **P** still control colour and Potato mode. Night Drive starts in pure amber.
+
+- Open **BLIKSEM Flux** or run `bliksem-subphase --system --flux` for music playing on your desktop.
+- Use `bliksem-subphase --demo --flux` to try the silent demo. Add `--night-drive` for the sky.
+- For a repeatable still, use `bliksem-subphase --flux --snap flux.png --seed 303 --t 7.55`. Flux simulates the time from the start, so longer captures take longer to render.
+
 ### The four-on-the-floor sequence
 
 Every live session starts with a new combination of proportions, speed, beam positions and accents. A 16-step pattern follows four detected kicks. High frequencies light selected sixteenth notes. In Auto, one position and one accent change after four kicks. After sixteen kicks the pattern is rewritten. The beams draw in during a breakdown and the bass return restarts the count. **A** holds the current scene and pattern while the music still drives them. These are estimated bars, so the first kick you catch may be in the middle of the DJ’s phrase.
@@ -102,7 +112,8 @@ Every live session starts with a new combination of proportions, speed, beam pos
 | Key | While visuals are showing |
 |---|---|
 | 1–5 or ← → | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
-| R | Shuffle the scene, geometry and palette |
+| G | Toggle Flux |
+| R | Shuffle the scene, geometry and palette, or restart Flux |
 | A | Switch between automatic cuts and holding this scene |
 | I | Cycle Drift, Drive and Peak |
 | P | Toggle Potato mode |

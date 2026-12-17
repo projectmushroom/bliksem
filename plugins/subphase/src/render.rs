@@ -1,4 +1,4 @@
-use crate::Frame;
+use crate::{Frame, flux};
 use wgpu::*;
 
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -19,7 +19,9 @@ pub struct Renderer {
     uniforms: Buffer,
     srgb: bool,
     history: Option<History>,
+    flux_id: u64,
     hud: Texture,
+    ink: Texture,
     labels: [String; 2],
 }
 
@@ -83,6 +85,12 @@ impl Renderer {
             }),
             srgb: format.is_srgb(),
             history: None,
+            flux_id: 0,
+            ink: texture(
+                device,
+                [flux::W as u32, flux::H as u32],
+                TextureUsages::COPY_DST,
+            ),
             hud: texture(device, [640, 64], TextureUsages::COPY_DST),
             labels: Default::default(),
         }
@@ -94,7 +102,8 @@ impl Renderer {
                 .create_view(&Default::default())
         });
         let hud = self.hud.create_view(&Default::default());
-        let groups = |pipeline: &RenderPipeline, count: usize| {
+        let ink = self.ink.create_view(&Default::default());
+        let groups = |pipeline: &RenderPipeline, extra: &TextureView| {
             let layout = pipeline.get_bind_group_layout(0);
             [0, 1].map(|i| {
                 self.device.create_bind_group(&BindGroupDescriptor {
@@ -115,15 +124,15 @@ impl Renderer {
                         },
                         BindGroupEntry {
                             binding: 3,
-                            resource: BindingResource::TextureView(&hud),
+                            resource: BindingResource::TextureView(extra),
                         },
-                    ][..count],
+                    ],
                 })
             })
         };
         self.history = Some(History {
-            feedback: groups(&self.scene, 3),
-            present: groups(&self.present, 4),
+            feedback: groups(&self.scene, &ink),
+            present: groups(&self.present, &hud),
             views,
             size,
             next: 0,
@@ -168,12 +177,27 @@ impl Renderer {
                 self.hud.size(),
             );
         }
+        if let Some(bytes) = &f.ink {
+            queue.write_texture(
+                self.ink.as_image_copy(),
+                bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(flux::W as u32 * 4),
+                    rows_per_image: None,
+                },
+                self.ink.size(),
+            );
+        }
+        // Switching to a new simulation must not inherit the old trails.
+        let feedback = !reset && self.flux_id == f.flux_id;
+        self.flux_id = f.flux_id;
         let a = f.audio;
         let params = [
             [
                 size[0] as f32,
                 size[1] as f32,
-                f.scene as f32,
+                if f.ink.is_some() { -1. } else { f.scene as f32 },
                 f.palette as f32,
             ],
             [f.time as f32, f.motion as f32, f.seed, f.change],
@@ -181,7 +205,7 @@ impl Renderer {
             [
                 a.drop,
                 f.intensity as f32,
-                (!reset) as u8 as f32,
+                feedback as u8 as f32,
                 (f.dt * 60.).clamp(0.15, 4.),
             ],
             [w, h, self.srgb as u8 as f32, hud.is_some() as u8 as f32],

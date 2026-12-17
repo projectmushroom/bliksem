@@ -92,13 +92,13 @@ impl Visual {
 
     fn controls(&self) -> &'static str {
         if self.standalone {
-            "[O OUTPUT] [M MODE] [C RGB] [F FULL] [Q QUIT]"
+            "[O OUT] [G FLUX] [M MODE] [C RGB] [F FULL] [Q QUIT]"
         } else if self.system() {
-            "[S RADIO] [O OUTPUT] [M MODE] [C RGB] [V BACK]"
+            "[S RADIO] [O OUT] [G FLUX] [M MODE] [C RGB] [V BACK]"
         } else if cfg!(any(target_os = "linux", target_os = "macos")) {
-            "[S SYSTEM] [M MODE] [C RGB] [F FULL] [V BACK]"
+            "[S SYS] [G FLUX] [M MODE] [C RGB] [F FULL] [V BACK]"
         } else {
-            "[R MIX] [M MODE] [C RGB] [F FULL] [V BACK]"
+            "[R MIX] [G FLUX] [M MODE] [C RGB] [F FULL] [V BACK]"
         }
     }
 
@@ -187,8 +187,12 @@ impl Visual {
         });
         let hud = if self.help {
             Some([
-                "1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE  C RGB",
-                "F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? CLOSE",
+                if self.show.flux() {
+                    "G BACK  1-5 SCENE  R NEW FLOW  I DRIVE  M MODE"
+                } else {
+                    "G FLUX  1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE"
+                },
+                "C RGB  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS",
             ])
         } else {
             status.as_deref().map(|text| [text, self.controls()])
@@ -250,6 +254,15 @@ impl Sky {
             cursor: 0,
             samples: Vec::new(),
         }
+    }
+
+    pub fn key(&mut self, key: &str) -> bool {
+        if !self.show.key(key) {
+            return false;
+        }
+        // A manual change should still appear on a stopped or frozen road.
+        self.rendered_mode = None;
+        true
     }
 
     pub fn draw(
@@ -334,12 +347,19 @@ pub fn demo_at(t: f32, scene: usize, mode: ColorMode) -> Show {
     );
     show.set_potato(crate::flag("--potato"));
     show.select(scene);
+    show.set_flux(crate::flag("--flux"));
     show.set_mode(mode);
     show.automatic = false;
     let mut cursor = 0;
     let mut samples = Vec::new();
     let end = (t * 20.).round() as u64;
-    for tick in end.saturating_sub(320)..end {
+    // A fluid capture needs its whole history from the first tick.
+    let start = if show.flux() {
+        0
+    } else {
+        end.saturating_sub(320)
+    };
+    for tick in start..end {
         push_demo(&meter, tick);
         let rate = meter.fresh(&mut cursor, &mut samples);
         show.feed(rate, samples.iter().map(|(l, r)| (l + r) * 0.5));
@@ -464,6 +484,43 @@ mod tests {
             .filter(|p| p[2] > 90 && p[2] > p[0])
             .count();
         assert!(blue > 500, "expected blue laser light, got {blue} pixels");
+    }
+
+    #[test]
+    fn flux_repaints_a_frozen_sky_on_toggle_and_keeps_phosphor() {
+        let pixels = pollster::block_on(crate::crt::render_offscreen(
+            400,
+            250,
+            |crt, format, encoder, target| {
+                let mut sky = Sky::new(crt, Show::seeded(303));
+                sky.rendered_mode = Some(ColorMode::Phosphor);
+                assert!(sky.key("g"));
+                assert!(sky.rendered_mode.is_none());
+                assert!(sky.show.flux());
+                sky.show.set_mode(ColorMode::Phosphor);
+                let mut renderer = Renderer::new(&crt.device, format);
+                renderer.draw(
+                    &crt.queue,
+                    encoder,
+                    target,
+                    [400, 250],
+                    sky.show.demo(0.05),
+                    None,
+                );
+            },
+        ));
+        if let Some(pixels) = pixels {
+            assert!(pixels.as_chunks::<4>().0.iter().all(amber));
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 120)
+                    .count()
+                    > 100
+            );
+        }
     }
 
     fn amber(pixel: &[u8; 4]) -> bool {

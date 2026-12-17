@@ -11,7 +11,7 @@ struct Params {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var memoryTex: texture_2d<f32>;
 @group(0) @binding(2) var filtering: sampler;
-@group(0) @binding(3) var hud: texture_2d<f32>;
+@group(0) @binding(3) var auxiliary: texture_2d<f32>; // scene pass: fluid, present pass: HUD
 
 @vertex
 fn fullscreen(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
@@ -93,7 +93,7 @@ fn present(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     if params.display.w>0. {
         let scale=clamp(params.display.x/740.,0.55,3.);
         let xy=vec2f(pos.x-params.display.x*0.5,pos.y-params.display.y)/scale;
-        let panel=textureSampleLevel(hud,filtering,xy/vec2f(640.,64.)+vec2f(.5,1.),0.);
+        let panel=textureSampleLevel(auxiliary,filtering,xy/vec2f(640.,64.)+vec2f(.5,1.),0.);
         let ink=mix(amber*panel.g,panel.rgb,smoothstep(.36,.95,params.look.x));
         color=mix(color,ink,panel.a);
     }
@@ -319,6 +319,54 @@ fn reactor(p: vec2f) -> vec3f {
     return c;
 }
 
+// Four bilinear reads reconstruct a smooth cubic B-spline. The simulation
+// can stay small without stair-stepping the curves on a big display.
+fn current(uv: vec2f) -> vec4f {
+    if lite { return textureSampleLevel(auxiliary,filtering,uv,0.); }
+    let res=vec2f(textureDimensions(auxiliary));
+    let p=uv*res-.5;
+    let f=fract(p);
+    let g=1.-f;
+    let a=g*g*g/6.;
+    let d=f*f*f/6.;
+    let left=a+(4.+f*f*(3.*f-6.))/6.;
+    let lo=(floor(p)+.5-a/left)/res;
+    let hi=(floor(p)+1.5+d/(1.-left))/res;
+    return mix(
+        mix(textureSampleLevel(auxiliary,filtering,hi,0.),
+            textureSampleLevel(auxiliary,filtering,vec2f(lo.x,hi.y),0.),left.x),
+        mix(textureSampleLevel(auxiliary,filtering,vec2f(hi.x,lo.y),0.),
+            textureSampleLevel(auxiliary,filtering,lo,0.),left.x),
+        left.y);
+}
+
+// Follow dye boundaries through the current. The velocity field refracts
+// a second sample, producing new creases when wakes collide.
+fn flux(uv: vec2f) -> vec3f {
+    let ink=current(uv*.96+.02);
+    let flow=(ink.ba*255.-128.)/108.;
+    let speed=length(flow);
+    let dye=ink.rg;
+    let depth=length(dye);
+    let ratio=ink.r/(ink.r+ink.g+.005);
+    let bend=flow*(.095+.055*body)+vec2f(-flow.y,flow.x)*(.07+.08*bass);
+    let refraction=current(uv*.96+.02+bend);
+    let interference=length(refraction.rg)-depth;
+    let level=depth*(7.8+1.4*drop)+interference*(3.+2.*body)+flow.x-flow.y;
+    let contour=abs(fract(level+.5)-.5);
+    let width=clamp(fwidth(level)*.48,.013,.15);
+    let edge=glow(contour,width)+.16*glow(contour,width*4.);
+    let caustic=glow(interference,.016)*smoothstep(.05,.55,speed);
+    let trace=glow(fract(level*2.5+.5)-.5,width*1.35);
+    let sweep=glow(depth-(.21+.48*kick),.036);
+    let pigment=mix(B,A,smoothstep(.08,.92,ratio));
+    let hue=mix(pigment,C,smoothstep(.14,.8,speed+interference));
+    let core=(.59+.75*speed+.52*kick)*edge+.13*depth+.35*caustic;
+    let laser=mix(C,A,ratio)*(.56*sweep+.6*air*trace);
+    let sparks=vec3f(.86,.93,1.)*(caustic+abs(interference)*2.)*edge*(1.+air);
+    return (hue*core+laser+sparks)*smoothstep(.048,.29,depth)*(.85+.24*body+.28*kick+.3*drop);
+}
+
 @fragment
 fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     let res=params.size.xy;
@@ -339,17 +387,18 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     opening=params.groove.w;
     pigments();
     var color:vec3f;
-    if(scene==0) { color=warehouse(p); }
+    if(scene<0) { color=flux(uv); }
+    else if(scene==0) { color=warehouse(p); }
     else if(scene==1) { color=passage(p); }
     else if(scene==2) { color=bloom(p); }
     else if(scene==3) { color=silk(p); }
     else { color=reactor(p); }
-    if !lite {
+    if !lite && scene>=0 {
         let dust=p*vec2f(110.,85.)+vec2f(t*.6,t*1.7);
         let spark=hash(floor(dust));
         color+=mix(A,C,spark)*smoothstep(.97,1.,spark)*glow(length(fract(dust)-.5),.072)*(.25+air);
     }
-    color*=.84+.16*opening;
+    if scene>=0 { color*=.84+.16*opening; }
     color*=1.-.57*smoothstep(.36,1.39,length((uv-.5)*2.));
     color=1.-exp(-color*(.82+.51*drive));
     color=pow(max(color,vec3f(0)),vec3f(.83));
@@ -359,7 +408,7 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     let last=textureSampleLevel(memoryTex,filtering,echo+.5,0.).rgb;
     // Amber phosphor decays more slowly than the full-colour scene.
     let keep=pow(mix(.93+.012*drive,.8+.062*drive,params.look.x),dt)*mixData.z;
-    color=max(color,last*keep-.004);
+    color=max(color,last*keep*select(1.,.79,scene<0)-.004);
     if !lite { color+=vec3f(.024*(hash(pos.xy+fract(t)*107.)-.5)); }
     return vec4f(color,1.);
 }
