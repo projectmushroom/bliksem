@@ -4,6 +4,15 @@
 dir=$(dirname "$(readlink -f "$0")")
 arch=$(uname -m)
 player="$dir/$arch/bliksem"
+# In-app releases sit beside the Git-managed player. A subsequent plugin
+# update takes precedence as soon as its bundled player catches up.
+if [ -x "$player.updated" ]; then
+  bundled=$("$player" --version 2>/dev/null)
+  extra=$("$player.updated" --version 2>/dev/null)
+  if [ -n "$extra" ] && [ "$extra" != "$bundled" ] && [ "$(printf '%s\n' "$bundled" "$extra" | sort -V | tail -1)" = "$extra" ]; then
+    player="$player.updated"
+  fi
+fi
 state="${XDG_STATE_HOME:-$HOME/.local/state}"
 log="$state/bliksem.log"
 

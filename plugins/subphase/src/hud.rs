@@ -55,6 +55,7 @@ pub fn paint(lines: [&str; 2]) -> Vec<u8> {
             let glyph = match b.to_ascii_uppercase() {
                 c @ b'A'..=b'Z' => GLYPHS[(c - b'A') as usize],
                 c @ b'0'..=b'9' => GLYPHS[26 + (c - b'0') as usize],
+                b'.' => [0, 0, 0, 0, 0, 6, 6],
                 b'-' => [0, 0, 0, 31, 0, 0, 0],
                 b'/' => [1, 1, 2, 4, 8, 16, 16],
                 b'[' => [14, 8, 8, 8, 8, 8, 14],

@@ -210,6 +210,12 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
             button(g, hits, g.cols - back.len() - 14, 0, "[V VISUAL]", BRIGHT, None, Action::Visual(crate::visual::Source::Radio));
         }
     }
+    if !app.demo && g.cols >= 115 {
+        let label = app.release.label();
+        if 76 + label.len() + back.len() + 15 <= g.cols {
+            button(g, hits, 76, 0, &label, AMBER, None, app.update_action());
+        }
+    }
     if large {
         g.put(0, 1, &"─".repeat(g.cols), DIM);
         g.put(0, g.rows - 3, &"─".repeat(g.cols), DIM);

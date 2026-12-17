@@ -43,6 +43,9 @@ pub struct Visual {
     last: Instant,
     pub hud_until: Instant,
     output_until: Instant,
+    update_until: Instant,
+    offered: Option<String>,
+    update_hint: Option<&'static str>,
     help: bool,
 }
 
@@ -65,6 +68,9 @@ impl Visual {
             last: now,
             hud_until: now,
             output_until: now,
+            update_until: now,
+            offered: None,
+            update_hint: None,
             help: false,
         };
         v.select(source);
@@ -103,16 +109,23 @@ impl Visual {
     }
 
     pub fn shortcut_at(&self, size: [u32; 2], pos: [f32; 2]) -> Option<char> {
-        if self.help || Instant::now() >= self.hud_until {
+        let now = Instant::now();
+        if self.help || now >= self.hud_until {
             return None;
         }
-        subphase::shortcut_at(self.controls(), size, pos)
+        let line = if now < self.update_until {
+            self.update_hint?
+        } else {
+            self.controls()
+        };
+        subphase::shortcut_at(line, size, pos)
     }
 
     pub fn key(&mut self, key: Key<&str>) -> bool {
         let handled = match key {
             Key::Character("?") => {
                 self.help = !self.help;
+                self.offered = None;
                 true
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -143,9 +156,27 @@ impl Visual {
         handled
     }
 
+    pub fn update_key(&mut self, app: &mut crate::app::App) {
+        let now = Instant::now();
+        self.help = false;
+        if !app.release.busy() {
+            if let Some(version) = app.release.version() {
+                // Only a second press on a visible, matching offer can restart.
+                if now < self.update_until && self.offered.as_deref() == Some(version) {
+                    app.start_update();
+                    self.offered = None;
+                }
+            } else {
+                app.check_update();
+            }
+        }
+        self.update_until = now + Duration::from_secs(8);
+        self.wake();
+    }
+
     pub fn draw(
         &mut self,
-        meter: &Meter,
+        app: &crate::app::App,
         crt: &Crt,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -157,7 +188,7 @@ impl Visual {
         let ready = if let Some(input) = &mut self.input {
             input.pump(&mut self.show)
         } else {
-            let rate = meter.fresh(&mut self.cursor, &mut self.samples);
+            let rate = app.radio.meter.fresh(&mut self.cursor, &mut self.samples);
             self.show
                 .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
             true
@@ -185,17 +216,60 @@ impl Visual {
                 self.show.status("RADIO")
             }
         });
-        let hud = if self.help {
+        let notice;
+        self.update_hint = None;
+        let hud = if !app.demo
+            && !self.help
+            && (now < self.update_until
+                || matches!(app.release, crate::update::State::Installing(_)))
+        {
+            if app.release.busy() {
+                self.update_until = now + Duration::from_secs(6);
+            }
+            use crate::update::State;
+            self.offered = app
+                .release
+                .version()
+                .filter(|_| !app.release.busy())
+                .map(str::to_owned);
+            notice = match &app.release {
+                State::Available(v) => format!("BLIKSEM {v} AVAILABLE"),
+                State::Installing(v) => format!("INSTALLING BLIKSEM {v}"),
+                State::Failed(v) => format!("BLIKSEM {v} UPDATE FAILED"),
+                State::Current => format!("BLIKSEM {} IS CURRENT", crate::update::VERSION),
+                State::CheckFailed => "UPDATE CHECK FAILED".into(),
+                _ => "CHECKING FOR UPDATES...".into(),
+            };
+            let hint = if app.release.busy() {
+                "BLIKSEM"
+            } else if self.offered.is_some() {
+                "[U INSTALL AND RESTART]"
+            } else {
+                "[U CHECK AGAIN]"
+            };
+            self.update_hint = Some(hint);
+            Some([notice.as_str(), hint])
+        } else if self.help {
             Some([
                 if self.show.flux() {
                     "G BACK  1-5 SCENE  R NEW FLOW  I DRIVE  M MODE"
                 } else {
                     "G FLUX  1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE"
                 },
-                "C RGB  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS",
+                if app.demo {
+                    "C RGB  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS"
+                } else {
+                    "U UPDATE  C RGB  F FULL  P POTATO  [ ] DELAY  ? BACK"
+                },
             ])
         } else {
-            status.as_deref().map(|text| [text, self.controls()])
+            self.offered = None;
+            if let Some(version) = app.release.version().filter(|_| now < self.hud_until) {
+                notice = format!("BLIKSEM {version} AVAILABLE  U UPDATE");
+                Some([notice.as_str(), self.controls()])
+            } else {
+                status.as_deref().map(|text| [text, self.controls()])
+            }
         };
         self.gpu.draw(&crt.queue, encoder, target, size, frame, hud);
     }

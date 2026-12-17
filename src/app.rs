@@ -1,5 +1,6 @@
 //! Everything the screen shows and everything a click or key can do. No window code, so tests can drive it.
 use crate::copy;
+use crate::update::{self, State as UpdateState};
 use crate::di::{self, Channel, HistoryTrack, StreamError, Track};
 use crate::meter::{Ballistics, Spectrum};
 use crate::radio::{Radio, Sink, State};
@@ -296,10 +297,8 @@ pub enum Event {
     Remote(souvlaki::MediaControlEvent),
     #[cfg(target_os = "linux")]
     TuneAlert(i64, i64),
-    UpdateFound(String),
-    UpdateDone(bool),
-    #[cfg(target_os = "macos")]
-    Prepared(crate::mac_update::Prepared),
+    Checked(std::io::Result<Option<String>>),
+    Prepared(std::io::Result<update::Prepared>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,6 +348,7 @@ pub enum Action {
     Open(String),
     Cycle(usize, i32),
     AddModule(Module),
+    CheckUpdate,
     Update,
     RemoveSlot(usize),
     ZoomIn,
@@ -445,14 +445,9 @@ pub struct App {
     pub trail: std::collections::VecDeque<Vec<f32>>,
     /// The same glow for the vectorscope.
     pub vector_trail: std::collections::VecDeque<Vec<(f32, f32)>>,
-    /// A newer version, once one is known.
-    pub update: Option<String>,
-    pub updating: bool,
-    pub update_failed: bool,
-    /// The new version is in place: start it.
-    pub want_restart: bool,
-    #[cfg(target_os = "macos")]
-    pub prepared: Option<crate::mac_update::Prepared>,
+    pub release: UpdateState,
+    next_check: Option<Instant>,
+    pub prepared: Option<update::Prepared>,
     pub scroll: HashMap<Scroll, usize>,
     /// Scroll the sidebar to the current channel on the next draw.
     pub reveal: bool,
@@ -512,11 +507,8 @@ impl App {
             drive: Default::default(),
             trail: Default::default(),
             vector_trail: Default::default(),
-            update: None,
-            updating: false,
-            update_failed: false,
-            want_restart: false,
-            #[cfg(target_os = "macos")]
+            release: UpdateState::Idle,
+            next_check: None,
             prepared: None,
             scroll: HashMap::new(),
             reveal: false,
@@ -563,7 +555,6 @@ impl App {
         let mut app = Self::with(saved, Radio::new(Sink::Device), Some(dir), false);
         crate::ctl::serve(app.tx.clone());
         crate::log::note("start", serde_json::json!({ "version": crate::update::VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH }));
-        app.bg(crate::update::watch);
         app.media = crate::media::Media::new(app.tx.clone());
         if let Some(media) = &mut app.media { media.volume(app.saved.volume); }
         app.bg(|tx| {
@@ -741,37 +732,35 @@ impl App {
         }
     }
 
-    /// Before 0.6 this was the update flow.
-    /// On Omarchy the plugin updates itself and the app restarts into it. The Mac gets the release page: its app is a
-    /// download you drag in, and replacing that underneath itself isn't worth it for one user.
-    /// The Mac now stages and verifies the download first, then swaps bundles at restart.
+    /// Called only by the live player and system visualizer, never offline renders.
+    pub fn check_update(&mut self) {
+        if self.demo || self.release.busy() { return; }
+        self.next_check = Some(Instant::now() + update::EVERY);
+        self.release = UpdateState::Checking;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(Event::Checked(update::latest())); });
+    }
+
+    pub fn update_action(&self) -> Action {
+        if self.release.version().is_some() { Action::Update } else { Action::CheckUpdate }
+    }
+
     pub fn start_update(&mut self) {
-        let Some(version) = self.update.clone() else { return };
-        if self.updating || self.want_restart || !crate::update::newer(&version, crate::update::VERSION) {
+        if self.demo || self.release.busy() { return; }
+        let Some(version) = self.release.version().map(str::to_owned) else {
+            self.check_update();
             return;
+        };
+        self.release = UpdateState::Installing(version.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(Event::Prepared(update::prepare(&version))); });
+    }
+
+    pub fn install_failed(&mut self, error: std::io::Error) {
+        crate::log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
+        if let Some(v) = self.release.version() {
+            self.release = UpdateState::Failed(v.to_owned());
         }
-        self.updating = true;
-        self.update_failed = false;
-        #[cfg(target_os = "macos")]
-        self.bg(move |tx| {
-            let event = match crate::mac_update::Prepared::prepare(&version) {
-                Ok(ready) => Event::Prepared(ready),
-                Err(error) => {
-                    crate::log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
-                    di::open_url(&format!("https://github.com/projectmushroom/bliksem/releases/tag/v{version}"));
-                    Event::UpdateDone(false)
-                }
-            };
-            let _ = tx.send(event);
-        });
-        #[cfg(not(target_os = "macos"))]
-        self.bg(|tx| {
-            let result = std::process::Command::new("omarchy").args(["plugin", "update", crate::update::PLUGIN, "--yes"]).stdin(std::process::Stdio::null()).output();
-            let ok = result.as_ref().is_ok_and(|o| o.status.success());
-            let said = result.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stderr).into_owned());
-            crate::log::note("update_run", serde_json::json!({ "ok": ok, "said": said.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>() }));
-            let _ = tx.send(Event::UpdateDone(ok));
-        });
     }
 
     pub fn add_module(&mut self, m: Module) {
@@ -1093,20 +1082,21 @@ impl App {
                     self.act(Action::Play(id));
                 }
             }
-            Event::UpdateFound(v) => {
-                crate::log::note("update_found", serde_json::json!({ "version": v }));
-                self.update = Some(v);
+            Event::Checked(result) => {
+                self.release = match result {
+                    Ok(Some(v)) => {
+                        crate::log::note("update_found", serde_json::json!({ "version": v }));
+                        UpdateState::Available(v)
+                    }
+                    Ok(None) => UpdateState::Current,
+                    Err(error) => {
+                        crate::log::note("update_check", serde_json::json!({"said": error.to_string()}));
+                        UpdateState::CheckFailed
+                    }
+                };
             }
-            #[cfg(target_os = "macos")]
-            Event::Prepared(ready) => {
-                self.prepared = Some(ready);
-                self.handle(Event::UpdateDone(true));
-            }
-            Event::UpdateDone(ok) => {
-                self.updating = false;
-                self.update_failed = !ok;
-                self.want_restart = ok;
-            }
+            Event::Prepared(Ok(ready)) => self.prepared = Some(ready),
+            Event::Prepared(Err(error)) => self.install_failed(error),
             Event::Apple(id, url) => {
                 if let Some(l) = self.saved.likes.iter_mut().find(|l| l.id == id) {
                     l.apple_state = if url.is_some() { "found" } else { "none" }.into();
@@ -1133,7 +1123,8 @@ impl App {
             "title": t.map(|t| t.title()),
             "status": self.status,
             "version": crate::update::VERSION,
-            "update": self.update,
+            "update": self.release.version(),
+            "update_status": self.release.label(),
             "liked": t.is_some_and(|t| self.is_liked(t.id)),
         })
     }
@@ -1184,11 +1175,18 @@ impl App {
         }
     }
 
-    /// Once per frame: background results, radio state, the one-second clock, saving.
-    pub fn update(&mut self) {
+    pub fn poll_events(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             self.handle(event);
         }
+        if self.next_check.is_some_and(|due| Instant::now() >= due) {
+            self.check_update();
+        }
+    }
+
+    /// Once per frame: background results, radio state, the one-second clock, saving.
+    pub fn update(&mut self) {
+        self.poll_events();
         let state = self.radio.state();
         if state != self.last_state {
             self.last_state = state;
@@ -1321,6 +1319,7 @@ impl App {
             Action::Open(url) => di::open_url(&url),
             Action::Cycle(slot, by) => self.cycle(slot, by),
             Action::AddModule(m) => self.add_module(m),
+            Action::CheckUpdate => self.check_update(),
             Action::Update => self.start_update(),
             Action::RemoveSlot(i) => self.remove_slot(i),
             Action::ZoomIn => self.zoom_in(),
@@ -1579,18 +1578,20 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_update_asks_for_a_restart_and_a_failed_one_can_retry() {
+    fn checks_do_not_install_and_failures_can_retry() {
         let mut a = app();
-        a.start_update();
-        assert!(!a.updating, "nothing to update to yet");
-        a.handle(Event::UpdateFound("9.9.9".into()));
-        assert_eq!(a.update.as_deref(), Some("9.9.9"));
-        assert!(a.status_json().to_string().contains("9.9.9"));
-        a.updating = true;
-        a.handle(Event::UpdateDone(false));
-        assert!(a.update_failed && !a.updating && !a.want_restart);
-        a.handle(Event::UpdateDone(true));
-        assert!(a.want_restart && !a.update_failed);
+        a.handle(Event::Checked(Ok(Some("9.9.9".into()))));
+        assert_eq!(a.status_json()["update"], "9.9.9");
+        assert!(a.prepared.is_none() && !a.release.busy());
+        a.release = UpdateState::Installing("9.9.9".into());
+        a.handle(Event::Prepared(Err(std::io::Error::other("invalid archive"))));
+        assert_eq!(a.release, UpdateState::Failed("9.9.9".into()));
+        assert!(a.prepared.is_none());
+        a.handle(Event::Checked(Ok(None)));
+        assert_eq!(a.release, UpdateState::Current);
+        assert!(a.status_json()["update"].is_null());
+        a.handle(Event::Checked(Err(std::io::Error::other("offline"))));
+        assert_eq!(a.release, UpdateState::CheckFailed);
     }
 
     #[test]

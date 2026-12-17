@@ -646,11 +646,7 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     g.put_on(0, y, &" ".repeat(cols), BG, Some(AMBER));
 
     // Inverted against the bar, so a new version is the one thing on it that stands out.
-    let update = app.update.as_ref().map(|v| match (app.updating, app.update_failed) {
-        (true, _) => copy::UPDATING.to_string(),
-        (_, true) => copy::UPDATE_FAILED.to_string(),
-        _ => format!("[ {} {v} ]", copy::NEW_VERSION),
-    });
+    let update = (!app.demo || app.release.version().is_some()).then(|| app.release.label());
     let update_w = update.as_ref().map_or(0, |u| len(u) + 1);
     let opens = cfg!(target_os = "linux").then(|| format!("[ {} {} ]", copy::OPENS_AS, app.click_opens("").name().to_uppercase()));
     let opens_w = opens.as_ref().map_or(0, |o| len(o) + 1);
@@ -660,7 +656,8 @@ fn status_bar(g: &mut Grid, app: &App, hits: &mut Hits, y: usize) {
     }
     g.put_on(0, y, &left, BG, Some(AMBER));
     if let Some(label) = update.filter(|u| len(&left) + 1 + len(u) + 8 <= cols) {
-        button(g, hits, len(&left) + 1, y, &label, BRIGHT, Some(BG), Action::Update);
+        let (fg, bg) = if app.release.version().is_some() { (BRIGHT, BG) } else { (BG, AMBER) };
+        button(g, hits, len(&left) + 1, y, &label, fg, Some(bg), app.update_action());
     }
     // How the bar's click opens the window. Only Hyprland can do any of it.
     if let Some(label) = opens.filter(|_| cols >= len(&left) + update_w + opens_w + 9) {
@@ -1035,18 +1032,25 @@ mod tests {
         assert!(!g.text().contains(copy::NEW_VERSION), "nothing to say yet");
         assert!(!hits.clicks.iter().any(|(_, a)| *a == Action::Update));
 
-        app.update = Some("9.9.9".into());
+        app.demo = false;
+        app.release = crate::update::State::Current;
+        let (mut g, mut hits) = (Grid::new(93, 36), Hits::default());
+        draw(&mut g, &mut app, &mut hits);
+        let _ = cell_of(&hits, &Action::CheckUpdate);
+        assert!(g.text().contains(&app.release.label()));
+        assert!(!hits.clicks.iter().any(|(_, a)| *a == Action::Update));
+
+        app.release = crate::update::State::Available("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         let (x, y) = cell_of(&hits, &Action::Update);
-        assert!(g.text().lines().nth(y).unwrap().chars().skip(x).collect::<String>().starts_with("[ NEW SHIT 9.9.9 ]"), "{}", g.text());
+        assert!(g.text().lines().nth(y).unwrap().chars().skip(x).collect::<String>().starts_with("[ INSTALL 9.9.9 ]"), "{}", g.text());
 
-        app.updating = true;
+        app.release = crate::update::State::Installing("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         assert!(g.text().contains(copy::UPDATING));
-        app.updating = false;
-        app.update_failed = true;
+        app.release = crate::update::State::Failed("9.9.9".into());
         let (mut g, mut hits) = (Grid::new(132, 47), Hits::default());
         draw(&mut g, &mut app, &mut hits);
         assert!(g.text().contains(copy::UPDATE_FAILED));

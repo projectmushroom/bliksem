@@ -4,6 +4,7 @@
 //!   bliksem window drawer|workspace|fullscreen    on Hyprland: small under the bar, on a workspace of its own, or fullscreen
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
+//!   bliksem --check-update                   check GitHub without starting the player
 //!   bliksem --system                         system playback visualizer, no radio or listen key
 //!   --flux                                   continuous fluid visualizer (G)
 //!   --potato                                 reduce visualizer resolution, layers and redraw rate
@@ -28,6 +29,8 @@ mod library;
 mod log;
 #[cfg(target_os = "macos")]
 mod mac_update;
+#[cfg(target_os = "linux")]
+mod linux_update;
 mod media;
 mod meter;
 mod radio;
@@ -213,8 +216,6 @@ struct Player {
     focused: bool,
     /// How the window that is up was opened.
     shown: Opens,
-    /// Found at the start: once an update replaces the file, the system no longer gives its path back cleanly.
-    exe: std::path::PathBuf,
     #[cfg(target_os = "macos")]
     tray: Option<tray::Tray>,
 }
@@ -364,6 +365,10 @@ impl Player {
                     live.window.request_redraw();
                 }
             }
+            Key::Character("u" | "U") if !self.app.demo => {
+                v.update_key(&mut self.app);
+                live.window.request_redraw();
+            }
             Key::Character("q" | "Q") if self.standalone => el.exit(),
             Key::Character("f" | "F") | Key::Named(NamedKey::F11) => self.outcome(el, Outcome::Fullscreen),
             _ if v.key(key) => live.window.request_redraw(),
@@ -397,7 +402,7 @@ impl Player {
         #[cfg(feature = "subphase")]
         let visual = if let Some(v) = &mut live.visual {
             live.window.set_cursor_visible(Instant::now() < v.hud_until);
-            v.draw(&self.app.radio.meter, &live.crt, &mut encoder, &view, [live.config.width, live.config.height]);
+            v.draw(&self.app, &live.crt, &mut encoder, &view, [live.config.width, live.config.height]);
             true
         } else { false };
         #[cfg(not(feature = "subphase"))]
@@ -460,26 +465,21 @@ impl Player {
     }
 
     /// Into the new version, in place: same process, same arguments, so whatever started it is still waiting on it.
-    fn restart(&mut self) {
+    fn restart(&mut self, mut prepared: update::Prepared) {
         use std::os::unix::process::CommandExt;
         self.app.save();
-        #[cfg(target_os = "macos")]
-        let Some(mut prepared) = self.app.prepared.take() else { return };
-        #[cfg(target_os = "macos")]
         if let Err(error) = prepared.exchange() {
-            log::note("update_run", serde_json::json!({ "ok": false, "said": error.to_string() }));
-            self.app.update_failed = true;
+            self.app.install_failed(error);
             return;
         }
+        log::note("update_run", serde_json::json!({"ok": true, "version": self.app.release.version()}));
         self.app.radio.stop();
-        std::thread::sleep(Duration::from_millis(300)); // lets the sound fade out
-        let error = std::process::Command::new(&self.exe).args(std::env::args().skip(1)).exec();
-        #[cfg(target_os = "macos")]
+        std::thread::sleep(Duration::from_millis(300));
+        let error = std::process::Command::new(&prepared.executable).args(std::env::args_os().skip(1)).exec();
         if let Err(rollback) = prepared.exchange() {
             log::note("update_run", serde_json::json!({ "ok": false, "said": format!("rollback failed: {rollback}") }));
         }
-        log::note("update_run", serde_json::json!({ "ok": false, "said": format!("restart failed: {error}") }));
-        self.app.update_failed = true;
+        self.app.install_failed(error);
     }
 
     fn push_demo_block(&self, tick: u64) {
@@ -686,8 +686,8 @@ impl ApplicationHandler for Player {
             if self.app.want_quit || self.quit_at.is_some_and(|q| now >= q) {
                 el.exit();
             }
-            if std::mem::take(&mut self.app.want_restart) {
-                self.restart();
+            if let Some(ready) = self.app.prepared.take() {
+                self.restart(ready);
             }
             if std::mem::take(&mut self.app.flip_window) {
                 // The bar's click: open it, bring it up, or put it away.
@@ -713,7 +713,7 @@ impl ApplicationHandler for Player {
                 self.open_visual(source);
             }
             // The clock and the radio state run here, not in the paint, so they keep going while the window is hidden.
-            if !self.standalone { self.app.update(); }
+            if self.standalone { self.app.poll_events(); } else { self.app.update(); }
             #[cfg(target_os = "macos")]
             if !self.standalone {
                 tray::Tray::poll(&mut self.app);
@@ -797,6 +797,18 @@ fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => return println!("{}", update::VERSION),
+        Some("--check-update") => return match update::latest() {
+            Ok(Some(v)) => println!("BLIKSEM {} installed. {v} available.", update::VERSION),
+            Ok(None) => println!("BLIKSEM {} is current.", update::VERSION),
+            Err(error) => {
+                eprintln!("Update check failed: {error}");
+                std::process::exit(1);
+            }
+        },
+        _ => {}
+    }
     let standalone = flag("--system");
     if standalone {
         if !cfg!(all(feature = "subphase", any(target_os = "linux", target_os = "macos"))) {
@@ -946,6 +958,7 @@ fn main() {
     // Wayland needs the display connection up front to create a surface.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
     let mut opened = if standalone { App::visual_only() } else if demo { App::demo() } else { App::open() };
+    if !demo { opened.check_update(); }
     opened.stream_override = arg("--stream");
     opened.drive.active = flag("--night-drive");
     #[cfg(feature = "subphase")]
@@ -984,7 +997,6 @@ fn main() {
         wants_window_at_start: true,
         focused: false,
         shown: Opens::default(),
-        exe: std::env::current_exe().expect("no path to myself"),
         #[cfg(target_os = "macos")]
         tray: None,
     };

@@ -32,8 +32,8 @@ omarchy plugin add https://github.com/projectmushroom/omarchy-bliksem.git --enab
 ```
 
 That puts a bolt on your bar. Click it, paste your listen key with `Ctrl+V`, press `Enter`, done. It needs no root and
-no Rust. Update with `omarchy plugin update projectmushroom.bliksem`, or just click `[ NEW SHIT x.y.z ]` in the player
-when it shows up. Remove with `omarchy plugin remove projectmushroom.bliksem`.
+no Rust. Click the update control in the player to install a new player, or use
+`omarchy plugin update projectmushroom.bliksem` for the entire bar plugin. Remove with `omarchy plugin remove projectmushroom.bliksem`.
 
 That repo holds the plugin and prebuilt players for x86_64 and aarch64; `dev/publish-plugin.sh` builds each natively and
 fills it from this one. To build from source instead, needing Rust and this repo, run
@@ -83,7 +83,7 @@ Choose what drives the visuals in the **Now Playing** header. Keyboard shortcuts
 
 ### Visualizer only
 
-Run `bliksem --system` on Linux or open a separate copy on Mac with `open -n /Applications/BLIKSEM.app --args --system`. This launch skips saved radio data, playback, update checks and the radio control socket. It can run alongside an existing player. **Esc** or **Q** quits. **O** selects the output here too.
+Run `bliksem --system` on Linux or open a separate copy on Mac with `open -n /Applications/BLIKSEM.app --args --system`. This launch skips saved radio data, radio playback and the radio control socket. It can run alongside an existing player. **Esc** or **Q** quits. **O** selects the output here too.
 
 On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) on the selected device. Allow system audio recording when macOS asks. If the app stays silent, check System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it. Protected playback can be silent. The Mac menu bar also has **Radio visuals** and **System audio visuals**.
 
@@ -207,6 +207,22 @@ dev/hidden-cpu.sh                  # Omarchy release build, closed drawer, 30 se
 
 Use plain `cargo test`, not `--release`: release wraps integer overflow and hides the crashes.
 
+## Updates
+
+BLIKSEM checks [GitHub Releases](https://github.com/projectmushroom/bliksem/releases/latest) at launch and every
+six hours, including in `--system` mode. It only downloads the player and restarts when you choose to install.
+
+- **Radio** — Click the version in the bottom bar to check again. When you see `[ INSTALL x.y.z ]`, click it to install and restart. On Mac you can also use the bolt menu.
+- **Visuals** — Press **U** to check or show the pending update. Press **U** again while the install prompt is visible to install and restart.
+- **Terminal** — `bliksem --version` prints the installed version. `bliksem --check-update` checks without starting the app. With the radio running, `bliksem status` includes the update state and `bliksem update` installs a known update or starts a check.
+
+Install into a writable folder. Both platforms verify the release asset against GitHub's SHA-256 digest before
+unpacking it. If the new executable cannot start, BLIKSEM swaps the old one back. When a file or app is replaced,
+the previous version stays beside it in a hidden `.BLIKSEM-backup.*` folder.
+
+- **Linux** uses `/usr/bin/tar` to extract only the native x86_64 or aarch64 player, then checks its architecture and version. In a Git-managed Omarchy plugin, the new player lives alongside the bundled one as `bliksem.updated`. The launcher switches back to the bundled player when the plugin catches up.
+- **macOS** needs an installed BLIKSEM.app. The updater verifies the DMG, app signature, bundle ID, version and architecture before swapping the bundle. Builds remain ad-hoc signed.
+
 ## Releases
 
 Pull requests and main builds run tests on Mac and both Linux architectures. To build a local universal DMG,
@@ -217,10 +233,8 @@ then publishes the DMG and plugin archive on GitHub. `packaging/mac/release.sh X
 Set the Actions secret `OMARCHY_PLUGIN_TOKEN` with contents write access to `projectmushroom/omarchy-bliksem`
 to publish the plugin repository too. Without it, use the release archive or `dev/publish-plugin.sh` for that step.
 
-From 0.6, the Mac update button fetches the GitHub release, checks its SHA-256 digest and validates the app bundle.
-It swaps the installed app with the staged copy and restarts. A failed exec restores the old app. A successful update
-leaves the previous bundle in a hidden `.BLIKSEM-backup.*` directory beside the app. If staging fails, the release page
-opens for manual installation. Builds remain ad-hoc signed.
+The updater expects a stable release tagged `vX.Y.Z` with `BLIKSEM-X.Y.Z.dmg` and `BLIKSEM-X.Y.Z-omarchy.tar.gz`.
+For local tests, `BLIKSEM_UPDATE_URL` overrides the discovery endpoint and disables installation.
 
 ## When something goes wrong
 

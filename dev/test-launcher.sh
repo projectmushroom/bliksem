@@ -37,4 +37,12 @@ grep -q "no player built for $arch" "$t/notes"; check "and names the architectur
 # Through a symlink, as ~/.local/bin/bliksem does.
 player 'echo linked'; ln -s "$t/plugin/bin/bliksem" "$t/fakebin/bliksem"
 check "works through a symlink" "$("$t/fakebin/bliksem" next)" linked
+if [ "$(uname -s)" = Linux ]; then
+  player 'if [ "$1" = --version ]; then echo 0.9.0; else echo bundled; fi'
+  printf '%s\n' '#!/bin/sh' 'if [ "$1" = --version ]; then echo 0.10.0; else echo released; fi' > "$t/plugin/bin/$arch/bliksem.updated"
+  chmod +x "$t/plugin/bin/$arch/bliksem.updated"
+  run next; check "newer downloaded player wins" "$(cat "$t/out")" released
+  player 'if [ "$1" = --version ]; then echo 0.10.0; else echo bundled; fi'
+  run next; check "a matching plugin takes over" "$(cat "$t/out")" bundled
+fi
 [ $failed = 0 ] && echo "ALL GOOD"; exit $failed
