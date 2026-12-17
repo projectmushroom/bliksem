@@ -8,6 +8,8 @@
 //!   bliksem --system                         system playback visualizer, no radio or listen key
 //!   --color-mode phosphor|bleed|unleashed    start in amber by default, M cycles, 0 restores amber
 //!   --flux                                   continuous fluid visualizer (G)
+//!   --scene 1-9                              choose a numbered Subphase scene
+//!   --shuffle                                play a shuffled set of visual performances (X)
 //!   --potato                                 reduce visualizer resolution, layers and redraw rate
 //!   bliksem --demo                           fake data and fake meters, never connects
 //!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
@@ -69,6 +71,16 @@ fn arg(name: &str) -> Option<String> {
 
 fn flag(name: &str) -> bool {
     std::env::args().any(|a| a == name)
+}
+
+#[cfg(feature = "subphase")]
+fn scene_requested() -> bool {
+    flag("--flux") || flag("--shuffle") || flag("--scene")
+}
+
+#[cfg(feature = "subphase")]
+fn visual_requested(night_drive: bool) -> bool {
+    flag("--subphase") || (!night_drive && scene_requested())
 }
 
 fn num(name: &str, default: f32) -> f32 {
@@ -307,7 +319,7 @@ impl Player {
             return;
         }
         #[cfg(feature = "subphase")]
-        if (flag("--subphase") || (flag("--flux") && !self.app.drive.active)) && self.app.focus == app::Focus::None {
+        if visual_requested(self.app.drive.active) && self.app.focus == app::Focus::None {
             self.open_visual(visual::Source::Radio);
         }
     }
@@ -332,7 +344,7 @@ impl Player {
                 if repeat && c.eq_ignore_ascii_case("b") {return true;}
                 if let Some(sky) = &mut live.sky {
                     let k = c.to_ascii_lowercase();
-                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p" | "g") {
+                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p" | "g" | "x") {
                         return true;
                     }
                     // The road owns its colour choice independently of the full show.
@@ -416,8 +428,7 @@ impl Player {
                     show.reset_audio();
                     visual::Sky::new(&live.crt, show)
                 });
-                self.app.drive.flux = sky.show.flux();
-                self.app.drive.potato = sky.show.frame().potato;
+                self.app.drive.sync_show(&mut sky.show);
                 let frozen = self.app.drive.frozen || !self.app.playing();
                 Some(sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, frozen, self.app.drive.sky_mode()))
             } else {
@@ -763,12 +774,11 @@ async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: Option<subp
     app.drive.active = true;
     app.drive.live_sky = true;
     app.drive.sky_colour = mode;
-    app.drive.flux = flag("--flux");
-    app.drive.potato = flag("--potato");
+    let mut show = visual::demo_at(t, scene, subphase::ColorMode::default());
+    app.drive.sync_show(&mut show);
     warm_up(&mut app, t);
     let mut pixels = vec![];
     let (w, h) = frame(&mut app, &Font::load(), view.size, None, &mut Hits::default(), &mut pixels, &mut vec![]);
-    let show = visual::demo_at(t, scene, subphase::ColorMode::default());
     let (pw, ph) = ((view.size.0 * view.scale) as u32, (view.size.1 * view.scale) as u32);
     crt::render_offscreen(pw, ph, |crt, _, encoder, target| {
         let mut sky = visual::Sky::new(crt, show);
@@ -821,6 +831,20 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(feature = "subphase")]
+    let scene = match arg("--scene").and_then(|s| s.parse::<usize>().ok()) {
+        None if !flag("--scene") => 0,
+        Some(index) if (1..=subphase::SCENES.len()).contains(&index) => index - 1,
+        _ => {
+            eprintln!("--scene expects a number from 1 to {}", subphase::SCENES.len());
+            std::process::exit(2);
+        }
+    };
+    #[cfg(not(feature = "subphase"))]
+    if flag("--shuffle") || flag("--scene") {
+        eprintln!("--shuffle and --scene require the subphase feature");
+        std::process::exit(2);
+    }
     let standalone = flag("--system");
     if standalone {
         if !cfg!(all(feature = "subphase", any(target_os = "linux", target_os = "macos"))) {
@@ -903,9 +927,8 @@ fn main() {
         let size = size_arg();
         let scale = num("--scale", 2.0);
         #[cfg(feature = "subphase")]
-        if flag("--subphase") || flag("--flux") || (flag("--night-drive") && !flag("--classic-sky")) {
+        if visual_requested(flag("--night-drive")) || (flag("--night-drive") && !flag("--classic-sky")) {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
-            let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
             let t = num("--t", 1.0);
             let pixels = if flag("--night-drive") {
                 let view = crt::View { size, scale, zoom: num("--zoom", 1.0) };
@@ -981,12 +1004,9 @@ fn main() {
         boot_fb: vec![],
         standalone,
         #[cfg(feature = "subphase")]
-        last_show: (flag("--potato") || flag("--flux") || mode.is_some()).then(|| {
-            let mut show = subphase::Show::default();
-            if !flag("--night-drive") { show.set_mode(mode.unwrap_or_default()); }
-            show.set_potato(flag("--potato"));
-            show.set_flux(flag("--flux"));
-            show
+        last_show: (scene_requested() || flag("--potato") || flag("--seed") || mode.is_some()).then(|| {
+            let full_mode = if flag("--night-drive") { None } else { mode };
+            visual::start_show(scene, full_mode.unwrap_or_default(), false)
         }),
         demo_tick: 0,
         start: Instant::now(),

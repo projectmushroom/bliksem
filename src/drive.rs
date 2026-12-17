@@ -17,6 +17,12 @@ pub struct Drive {
     pub potato: bool,
     #[cfg(feature = "subphase")]
     pub flux: bool,
+    #[cfg(feature = "subphase")]
+    pub toggle_shuffle: bool,
+    #[cfg(feature = "subphase")]
+    shuffle: bool,
+    #[cfg(feature = "subphase")]
+    held: bool,
     /// Set only when the renderer supplies a live sky texture.
     pub live_sky: bool,
     /// An explicit Night Drive choice never changes the full-window show.
@@ -61,6 +67,17 @@ impl App {
 }
 
 impl Drive {
+    #[cfg(feature = "subphase")]
+    pub fn sync_show(&mut self, show: &mut subphase::Show) {
+        if std::mem::take(&mut self.toggle_shuffle) {
+            show.key("x");
+        }
+        self.flux = show.flux();
+        self.potato = show.potato();
+        self.shuffle = show.shuffling();
+        self.held = !show.automatic;
+    }
+
     #[cfg(feature = "subphase")]
     pub fn sky_mode(&self) -> subphase::ColorMode {
         self.sky_colour.unwrap_or_default()
@@ -244,7 +261,20 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
         spectrum(g, app, Rect { x, y: y + 1, w, h: if large { 3 } else { 2 } });
         g.put(x, y + if large { 4 } else { 3 }, &bpm, AMBER);
     }
-    g.put(2, y + if large { 5 } else { 4 }, &clip(&status, g.cols - 4), BRIGHT);
+    let status_row = y + if large { 5 } else { 4 };
+    g.put(2, status_row, &clip(&status, g.cols - 4), BRIGHT);
+    #[cfg(feature = "subphase")]
+    if app.drive.live_sky && !app.drive.flux {
+        let label = match (app.drive.shuffle, app.drive.held) {
+            (true, true) => "[X SHUFFLE HOLD]",
+            (true, false) => "[X SHUFFLE ON]",
+            _ => "[X SHUFFLE]",
+        };
+        if status.chars().count() + label.len() + 6 <= g.cols {
+            let ink = if app.drive.shuffle { BRIGHT } else { AMBER };
+            button(g, hits, g.cols - label.len() - 2, status_row, label, ink, None, Action::SkyShuffle);
+        }
+    }
     controls(g, app, hits);
 }
 
@@ -348,6 +378,26 @@ mod tests {
         app.input(Input::Escape);
         assert!(!app.drive.active);
         assert!(app.playing());
+    }
+
+    #[cfg(feature = "subphase")]
+    #[test]
+    fn shuffle_button_tracks_the_live_show_and_stays_out_of_the_classic_sky() {
+        let mut app = App::demo();
+        let mut show = subphase::Show::seeded(303);
+        app.drive.active = true;
+        app.drive.live_sky = true;
+        for enabled in [true, false] {
+            let (_, hits) = render(&mut app, 93, 38);
+            let (rect, _) = hits.clicks.iter().find(|(_, a)| *a == Action::SkyShuffle).unwrap();
+            app.act(hits.action_at(rect.x, rect.y).unwrap().clone());
+            app.drive.sync_show(&mut show);
+            app.drive.sync_show(&mut show);
+            assert_eq!(show.shuffling(), enabled);
+            assert_eq!(render(&mut app, 93, 38).0.text().contains("[X SHUFFLE ON]"), enabled);
+        }
+        app.drive.live_sky = false;
+        assert!(!render(&mut app, 93, 38).0.text().contains("SHUFFLE"));
     }
 
     #[cfg(feature = "subphase")]

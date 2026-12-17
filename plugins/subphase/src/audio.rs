@@ -1,6 +1,13 @@
 //! Ten millisecond windows, timed from PCM rather than the frame clock.
 use std::collections::VecDeque;
 
+// One row every 80 ms, plus the full 400 ms of adjustable output delay.
+// Only envelopes survive the analysis window, never PCM.
+pub(crate) const ROWS: usize = 32;
+pub(crate) const MAX_DELAY: u16 = 400;
+const ROW_BLOCKS: usize = 8;
+const HISTORY: usize = 1 + MAX_DELAY as usize / 10 + (ROWS - 1) * ROW_BLOCKS;
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Audio {
     pub bass: f32,
@@ -58,17 +65,19 @@ impl Default for Analysis {
             active: 0,
             blocks: 0,
             envelope: VecDeque::with_capacity(800),
-            history: VecDeque::with_capacity(41),
+            history: VecDeque::with_capacity(HISTORY),
             state: Audio::default(),
         }
     }
 }
 impl Analysis {
-    pub fn feed(&mut self, rate: u32, mono: impl IntoIterator<Item = f32>) {
+    /// Returns true if this input started a new beat counter.
+    pub fn feed(&mut self, rate: u32, mono: impl IntoIterator<Item = f32>) -> bool {
         if !(8000..=384000).contains(&rate) {
-            return;
+            return false;
         }
-        if self.rate != rate {
+        let reset = self.rate != rate;
+        if reset {
             *self = Self {
                 rate,
                 ..Self::default()
@@ -96,6 +105,7 @@ impl Analysis {
                 self.finish();
             }
         }
+        reset
     }
 
     pub fn delayed(&self, ms: u16) -> Audio {
@@ -104,6 +114,20 @@ impl Analysis {
             .copied()
             .unwrap_or_default()
     }
+
+    pub fn beat_seconds(&self) -> f32 {
+        self.period * 0.01
+    }
+
+    /// Sample the same audio timeline as the beat detector. Even at a slow
+    /// redraw rate the distance between two ridges represents the same time.
+    pub fn rows(&self, ms: u16) -> [[f32; 4]; ROWS] {
+        std::array::from_fn(|i| {
+            let a = self.delayed(ms + (i * ROW_BLOCKS * 10) as u16);
+            [a.bass, a.body, a.air, a.kick]
+        })
+    }
+
     fn finish(&mut self) {
         let power = self.power.map(|p| (p / self.samples as f32).sqrt());
         self.power = [0.; 3];
@@ -178,7 +202,7 @@ impl Analysis {
         a.phase = self.since as f32 / self.period;
         self.floor += 0.064 * (low - self.floor);
         self.previous += 0.42 * (low - self.previous);
-        if self.history.len() == 41 {
+        if self.history.len() == HISTORY {
             self.history.pop_back();
         }
         self.history.push_front(*a);
@@ -222,4 +246,31 @@ fn tempo(env: &[f32]) -> u16 {
         }
     }
     bpm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contours_follow_pcm_time_through_delay_and_history_wrap() {
+        let mut analysis = Analysis::default();
+        let mut samples = Vec::new();
+        for i in 0..HISTORY * 2 {
+            analysis.feed(
+                24000,
+                (i * 240..(i + 1) * 240).map(|n| crate::demo_sample(n as f64 / 24000., 130.)),
+            );
+            let a = analysis.delayed(0);
+            samples.push([a.bass, a.body, a.air, a.kick]);
+        }
+        for delay in [0, 20, MAX_DELAY] {
+            for (i, row) in analysis.rows(delay).iter().enumerate() {
+                let age = usize::from(delay / 10) + i * ROW_BLOCKS;
+                assert_eq!(*row, samples[samples.len() - 1 - age]);
+            }
+        }
+        assert!(analysis.feed(44100, [0.; 441]));
+        assert_eq!(analysis.rows(0), [[0.; 4]; ROWS]);
+    }
 }

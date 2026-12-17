@@ -11,13 +11,24 @@ mod flux;
 mod groove;
 mod hud;
 mod render;
+mod shuffle;
 pub use audio::Audio;
 pub use color::ColorMode;
 pub use demo::demo_sample;
 pub use hud::shortcut_at;
 pub use render::Renderer;
 
-pub const SCENES: [&str; 5] = ["Eclipse", "Slipstream", "Acid Bloom", "Silk", "Reactor"];
+pub const SCENES: [&str; 9] = [
+    "Eclipse",
+    "Slipstream",
+    "Acid Bloom",
+    "Silk",
+    "Reactor",
+    "Monolith",
+    "Canopy",
+    "Faultline",
+    "Braid",
+];
 pub const MODES: [&str; 3] = ["Drift", "Drive", "Peak"];
 
 #[derive(Clone, Default)]
@@ -34,10 +45,12 @@ pub struct Frame {
     ink: Option<std::sync::Arc<Vec<u8>>>,
     groove: [f32; 4],
     rig: [f32; 4],
+    rows: [[f32; 4]; audio::ROWS],
     time: f64,
     motion: f64,
     seed: f32,
     change: f32,
+    wipe: f32,
     dt: f32,
 }
 
@@ -59,13 +72,19 @@ fn roll(state: &mut u64) -> u64 {
     state.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
+fn rig(random: &mut u64) -> [f32; 4] {
+    [(); 4].map(|_| (roll(random) >> 40) as f32 / 16777216.)
+}
+
 pub struct Show {
     bleed: color::Bleed,
     analysis: audio::Analysis,
     frame: Frame,
     pub automatic: bool,
     delay: u16,
+    seen_beats: u64,
     cues: u64,
+    shuffle: Option<shuffle::Shuffle>,
     pattern: groove::Pattern,
     fluid: Option<flux::Flux>,
     random: u64,
@@ -85,7 +104,8 @@ impl Show {
         let mut random = seed.max(1);
         // One set of proportions and motion rates ties the whole session
         // together, even when the sequencer changes the pattern.
-        let rig = [(); 4].map(|_| (roll(&mut random) >> 40) as f32 / 16777216.);
+        // Shuffle explicitly replaces it at the start of each new look.
+        let rig = rig(&mut random);
         Self {
             fluid: None,
             pattern: groove::Pattern::new(roll(&mut random)),
@@ -99,7 +119,9 @@ impl Show {
             },
             automatic: true,
             delay: 0,
+            seen_beats: 0,
             cues: 0,
+            shuffle: None,
             random,
             stale: 0.,
             demo_clock: 0.,
@@ -109,17 +131,23 @@ impl Show {
         let mut samples = mono.into_iter().peekable();
         if samples.peek().is_some() {
             self.stale = 0.;
-            self.analysis.feed(rate, samples);
+            if self.analysis.feed(rate, samples) {
+                self.seen_beats = 0;
+                self.cues = 0;
+            }
         }
     }
     pub fn reset_audio(&mut self) {
         self.analysis = Default::default();
         self.frame.audio = Default::default();
         self.frame.groove = [0.; 4];
+        self.frame.rows = Default::default();
+        self.frame.wipe = 0.;
         self.bleed = Default::default();
         self.frame.bleed = 0.;
         self.frame.drop_age = 10.;
         self.stale = 0.;
+        self.seen_beats = 0;
         self.cues = 0;
         self.demo_clock = 0.;
     }
@@ -130,10 +158,13 @@ impl Show {
         self.delay
     }
     pub fn set_delay(&mut self, ms: u16) {
-        self.delay = ms.min(400) / 10 * 10;
+        self.delay = ms.min(audio::MAX_DELAY) / 10 * 10;
     }
     pub fn set_potato(&mut self, enabled: bool) {
         self.frame.potato = enabled;
+    }
+    pub fn potato(&self) -> bool {
+        self.frame.potato
     }
     pub fn frame_interval(&self) -> std::time::Duration {
         let ms = match (self.frame.potato, self.frame.audio.live) {
@@ -157,6 +188,7 @@ impl Show {
         if enabled == self.flux() {
             return;
         }
+        self.frame.wipe = 0.;
         if enabled {
             self.reseed_flux();
         } else {
@@ -177,7 +209,33 @@ impl Show {
         self.set_flux(false);
         self.frame.scene = index % SCENES.len();
         self.frame.change = 1.;
+        self.frame.wipe = 0.;
         self.cues = 0;
+        if let Some(set) = &mut self.shuffle {
+            set.played(self.frame.scene);
+        }
+    }
+    /// Choose a fresh opener before any scene has been shown. Unlike a
+    /// live skip this gives the default scene the same odds as the others.
+    pub fn select_random(&mut self) {
+        let index = roll(&mut self.random) % SCENES.len() as u64;
+        self.select(index as usize);
+    }
+    pub fn shuffling(&self) -> bool {
+        self.shuffle.is_some()
+    }
+    /// Start a set with the current scene. Hold and Flux suspend the set
+    /// without discarding its remaining scenes.
+    pub fn set_shuffle(&mut self, enabled: bool) {
+        if enabled {
+            self.automatic = true;
+        }
+        if self.shuffling() == enabled {
+            return;
+        }
+        self.cues = 0;
+        self.shuffle =
+            enabled.then(|| shuffle::Shuffle::new(self.frame.scene, roll(&mut self.random)));
     }
     fn new_pattern(&mut self) {
         self.frame.seed = (roll(&mut self.random) % 30000) as f32 / 1000.;
@@ -191,20 +249,32 @@ impl Show {
         self.new_pattern();
         // Keep monochrome available on C, but don't roll it on an automatic drop.
         self.frame.palette = roll(&mut self.random) as usize % 4;
-        let next = self.frame.scene + 1 + roll(&mut self.random) as usize % 4;
+        let next = if let Some(set) = &mut self.shuffle {
+            self.frame.rig = rig(&mut self.random);
+            set.next(self.frame.scene)
+        } else {
+            self.frame.scene + 1 + roll(&mut self.random) as usize % (SCENES.len() - 1)
+        };
         self.select(next);
     }
     /// Returns false for unhandled keys, leaving playback controls to the host.
     pub fn key(&mut self, key: &str) -> bool {
         match key {
-            "1" | "2" | "3" | "4" | "5" => self.select((key.as_bytes()[0] - b'1') as usize),
-            "left" => self.select(self.frame.scene + 4),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                self.select((key.as_bytes()[0] - b'1') as usize)
+            }
+            "left" => self.select(self.frame.scene + SCENES.len() - 1),
             "right" => self.select(self.frame.scene + 1),
             "a" if !self.flux() => {
                 self.automatic = !self.automatic;
                 self.cues = 0;
             }
             "g" => self.set_flux(!self.flux()),
+            "x" => {
+                let enable = self.flux() || !self.shuffling();
+                self.set_flux(false);
+                self.set_shuffle(enable);
+            }
             "m" => self.set_mode(self.frame.mode.next()),
             "0" => self.set_mode(ColorMode::Phosphor),
             "c" => self.frame.palette = (self.frame.palette + 1) % 5,
@@ -223,8 +293,9 @@ impl Show {
         } else {
             self.analysis.delayed(self.delay)
         };
+        let frame = self.step(dt, a);
         self.stale += dt;
-        self.step(dt, a)
+        frame
     }
     pub fn demo(&mut self, dt: f32) -> Frame {
         let start = self.demo_clock;
@@ -234,13 +305,29 @@ impl Show {
         self.advance(dt)
     }
     fn step(&mut self, dt: f32, a: Audio) -> Frame {
-        let beat = a.beats > self.frame.audio.beats;
+        // A delay edit can revisit an old kick. A stalled video frame can
+        // span several kicks. Count each attack once in the current input.
+        let attacks = a.beats.saturating_sub(self.seen_beats);
+        self.seen_beats = self.seen_beats.max(a.beats);
+        let beat = a.live && attacks > 0;
+        // Follow the same latched PCM beat as the lights. The BPM display
+        // can be blank on the first kick after a long breakdown.
+        if beat || !a.live {
+            self.frame.wipe = 0.;
+        }
         if beat && self.automatic && !self.flux() {
-            self.cues += 1;
-            if (self.cues > 64 && a.phrase_beat.is_multiple_of(4))
-                || (self.cues >= 24 && a.phrase_beat == 0 && a.drop > 0.)
-            {
+            self.cues += attacks;
+            let cut = if let Some(set) = &self.shuffle {
+                set.due(self.cues, a)
+            } else {
+                (self.cues > 64 && a.phrase_beat.is_multiple_of(4))
+                    || (self.cues >= 24 && a.phrase_beat == 0 && a.drop > 0.)
+            };
+            if cut {
                 self.shuffle();
+                if self.shuffling() {
+                    self.frame.wipe = 1.;
+                }
             } else if a.phrase_beat.is_multiple_of(16) && a.beats > 1 {
                 self.new_pattern();
             } else if a.phrase_beat > 0 && a.phrase_beat.is_multiple_of(4) {
@@ -254,6 +341,11 @@ impl Show {
             fluid.advance(dt.clamp(0., 0.1) * rate, a, beat, ink);
         } else {
             f.groove = self.pattern.play(a);
+            f.rows = if a.live {
+                self.analysis.rows(self.delay)
+            } else {
+                Default::default()
+            };
         }
         f.dt = dt.clamp(0., 0.1);
         (f.bleed, f.drop_age) = self.bleed.step(a, f.dt);
@@ -261,6 +353,12 @@ impl Show {
         f.time += (step * if a.live { 1. } else { 0.36 }) as f64;
         f.motion += (step * (0.22 + 0.61 * a.body + 0.7 * a.bass + 1.3 * a.kick)) as f64;
         f.change *= (-5. * f.dt).exp();
+        if f.wipe > 0. {
+            // Some hosts deliver 50 ms blocks. Interpolate between them
+            // so the shutter still moves on every video frame.
+            let phase = a.phase + self.stale / self.analysis.beat_seconds();
+            f.wipe = f.wipe.min((1. - phase).max(0.));
+        }
         f.clone()
     }
 }
@@ -280,6 +378,12 @@ impl Show {
             if self.flux() { "FLUX" } else { SCENES[f.scene] },
             if self.flux() {
                 "LIVE"
+            } else if self.shuffling() {
+                if self.automatic {
+                    "SHUFFLE"
+                } else {
+                    "SHUFFLE HOLD"
+                }
             } else if self.automatic {
                 "AUTO"
             } else {

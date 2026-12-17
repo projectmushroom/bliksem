@@ -7,6 +7,8 @@ struct Params {
     look: vec4f, // colour amount, seconds since drop, Bleed enabled, potato
     groove: vec4f, // laser aim, gated highs, beat phase, opening
     rig: vec4f, // span, twist, density, speed
+    rows: array<vec4f, 32>, // bass, body, air, kick at 80 ms intervals, newest first
+    wipe: f32, // fraction of a beat left in the changeover
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var memoryTex: texture_2d<f32>;
@@ -92,9 +94,10 @@ fn present(@builtin(position) pos:vec4f) -> @location(0) vec4f {
         color=tube(coord,pos.y,amount);
     }
     if params.display.w>0. {
-        let scale=clamp(params.display.x/740.,0.55,3.);
+        let panelSize=vec2f(textureDimensions(auxiliary));
+        let scale=clamp(params.display.x/(panelSize.x+100.),0.55,3.);
         let xy=vec2f(pos.x-params.display.x*0.5,pos.y-params.display.y)/scale;
-        let panel=textureSampleLevel(auxiliary,filtering,xy/vec2f(640.,64.)+vec2f(.5,1.),0.);
+        let panel=textureSampleLevel(auxiliary,filtering,xy/panelSize+vec2f(.5,1.),0.);
         let ink=mix(amber*panel.g,panel.rgb,smoothstep(.36,.95,params.look.x));
         color=mix(color,ink,panel.a);
     }
@@ -393,7 +396,11 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     else if(scene==1) { color=passage(p); }
     else if(scene==2) { color=bloom(p); }
     else if(scene==3) { color=silk(p); }
-    else { color=reactor(p); }
+    else if(scene==4) { color=reactor(p); }
+    else if(scene==5) { color=monolith(p); }
+    else if(scene==6) { color=canopy(p); }
+    else if(scene==7) { color=faultline(p); }
+    else { color=braid(p); }
     if !lite && scene>=0 {
         let dust=p*vec2f(110.,85.)+vec2f(t*.6,t*1.7);
         let spark=hash(floor(dust));
@@ -408,8 +415,17 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     echo*=1.-(.002+.006*kick+.009*clockData.w)*dt;
     let last=textureSampleLevel(memoryTex,filtering,echo+.5,0.).rgb;
     // Amber phosphor decays more slowly than the full-colour scene.
-    let keep=pow(mix(.93+.012*drive,.8+.062*drive,params.look.x),dt)*mixData.z;
+    // Shorten the trails on moving solid surfaces to preserve occlusion.
+    let decay=mix(.93+.012*drive,.8+.062*drive,params.look.x)*select(1.,.89,scene>=5);
+    let keep=pow(decay,dt)*mixData.z;
     color=max(color,last*keep*select(1.,.79,scene<0)-.004);
+    if params.wipe>0. && mixData.z>0. {
+        // Open over one beat. The old scene is already in the feedback
+        // texture, so draw only the incoming one.
+        let edge=shutter(uv,scene);
+        let reveal=smoothstep(edge-.052,edge+.052,1.08*(1.-params.wipe));
+        color=mix(last*pow(.988,dt),color,reveal);
+    }
     if !lite { color+=vec3f(.024*(hash(pos.xy+fract(t)*107.)-.5)); }
     return vec4f(color,1.);
 }

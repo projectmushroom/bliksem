@@ -1,7 +1,18 @@
-use crate::{Frame, flux};
+use crate::{Frame, flux, hud};
 use wgpu::*;
 
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+const SHADER: &str = concat!(include_str!("show.wgsl"), "\n", include_str!("stage.wgsl"));
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Uniforms {
+    params: [[f32; 4]; 8],
+    rows: [[f32; 4]; crate::audio::ROWS],
+    wipe: f32,
+    padding: [f32; 3],
+}
+
 struct History {
     views: [TextureView; 2],
     feedback: [BindGroup; 2],
@@ -50,7 +61,10 @@ impl Renderer {
     /// Set the barrel coefficient once at pipeline creation. A host that
     /// bends the final composite can pass zero for an embedded layer.
     pub fn with_curvature(device: &Device, format: TextureFormat, curve: f32) -> Self {
-        let shader = device.create_shader_module(include_wgsl!("show.wgsl"));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Subphase"),
+            source: ShaderSource::Wgsl(SHADER.into()),
+        });
         let pipeline = |name: &str, format: TextureFormat| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(name),
@@ -88,7 +102,7 @@ impl Renderer {
             }),
             uniforms: device.create_buffer(&BufferDescriptor {
                 label: Some("Subphase frame"),
-                size: 128,
+                size: size_of::<Uniforms>() as u64,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -100,7 +114,7 @@ impl Renderer {
                 [flux::W as u32, flux::H as u32],
                 TextureUsages::COPY_DST,
             ),
-            hud: texture(device, [640, 64], TextureUsages::COPY_DST),
+            hud: texture(device, [hud::WIDTH, 64], TextureUsages::COPY_DST),
             labels: Default::default(),
         }
     }
@@ -174,13 +188,13 @@ impl Renderer {
             && self.labels != lines
         {
             self.labels = lines.map(str::to_owned);
-            let pixels = crate::hud::paint(lines);
+            let pixels = hud::paint(lines);
             queue.write_texture(
                 self.hud.as_image_copy(),
                 &pixels,
                 TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(640 * 4),
+                    bytes_per_row: Some(hud::WIDTH * 4),
                     rows_per_image: None,
                 },
                 self.hud.size(),
@@ -227,7 +241,13 @@ impl Renderer {
             f.groove,
             f.rig,
         ];
-        queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&params));
+        let uniforms = Uniforms {
+            params,
+            rows: f.rows,
+            wipe: f.wipe,
+            padding: [0.; 3],
+        };
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let history = self.history.as_mut().unwrap();
         let i = history.next;
         for (view, pipeline, bind) in [
@@ -251,5 +271,31 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         history.next = 1 - i;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shaders_validate_without_a_gpu_and_match_the_host_uniforms() {
+        let module = naga::front::wgsl::parse_str(SHADER)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        let params = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("Params"))
+            .unwrap();
+        let naga::TypeInner::Struct { span, .. } = params.1.inner else {
+            panic!("expected Params struct")
+        };
+        assert_eq!(span as usize, size_of::<Uniforms>());
     }
 }

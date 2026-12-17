@@ -24,6 +24,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: cargo test --locked
+      - run: cargo test --locked -p subphase --lib
       - run: dev/test-launcher.sh
       - run: cargo build --locked && dev/test-library.sh
       - if: startsWith(github.ref, 'refs/tags/')
