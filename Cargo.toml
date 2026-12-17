@@ -28,6 +28,11 @@ winit = "0.30.13"
 libc = "0.2"
 plist = "1"
 tray-icon = "0.26.1"
+objc2 = "0.6.5"
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDictionary", "NSValue", "NSString", "NSUUID", "objc2-core-foundation"] }
 
 [profile.release]
 strip = true

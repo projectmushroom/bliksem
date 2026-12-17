@@ -4,7 +4,7 @@
 //!   bliksem window drawer|workspace|fullscreen    on Hyprland: small under the bar, on a workspace of its own, or fullscreen
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
-//!   bliksem --system                         Linux playback visualizer, no radio or listen key
+//!   bliksem --system                         system playback visualizer, no radio or listen key
 //!   bliksem --demo                           fake data and fake meters, never connects
 //!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
 //!   bliksem --snap out.png [--size 1224x800] [--scale 2] [--zoom 1] [--t 1.0] [--slots vu,wave]    render the demo with no window
@@ -36,6 +36,8 @@ mod tray;
 mod update;
 #[cfg(feature = "subphase")]
 mod visual;
+#[cfg(all(feature = "subphase", target_os = "macos"))]
+mod mac_capture;
 
 use app::{App, Input, Opens, Outcome};
 use grid::*;
@@ -126,6 +128,8 @@ fn is_ours(active_window: &str) -> bool {
 /// Dev renders can show any modules.
 fn demo_args(app: &mut App) {
     app.drive.active = flag("--night-drive");
+    #[cfg(feature = "subphase")]
+    { app.drive.classic = flag("--classic-sky"); }
     if let Some(slots) = arg("--slots") {
         let names: Vec<String> = slots.split(',').map(|s| format!("\"{s}\"")).collect();
         app.saved.slots = serde_json::from_str(&format!("[{}]", names.join(","))).expect("--slots vu,wave,spectrum,scope,...");
@@ -176,6 +180,8 @@ struct Live {
     crt: crt::Crt,
     #[cfg(feature = "subphase")]
     visual: Option<visual::Visual>,
+    #[cfg(feature = "subphase")]
+    sky: Option<visual::Sky>,
 }
 
 struct Player {
@@ -250,7 +256,8 @@ impl Player {
         self.shown = self.app.opens;
         if !self.standalone { place(self.shown); }
         let (size, least) = if self.shown == Opens::Drawer { (DRAWER, (640.0, 480.0)) } else { ((1224.0, 800.0), (960.0, 600.0)) };
-        let attrs = Window::default_attributes().with_title(copy::APP).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
+        let title = if self.standalone { "BLIKSEM Visualizer" } else { copy::APP };
+        let attrs = Window::default_attributes().with_title(title).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -260,7 +267,7 @@ impl Player {
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
             if self.standalone {
-                attrs.with_name("bliksem-visualizer", "bliksem-visualizer").with_title("BLIKSEM Visualizer")
+                attrs.with_name("bliksem-visualizer", "bliksem-visualizer")
                     .with_min_inner_size(LogicalSize::new(480., 300.))
             } else {
                 attrs.with_name("bliksem", "bliksem")
@@ -286,9 +293,11 @@ impl Player {
         self.live = Some(Live {
             #[cfg(feature = "subphase")]
             visual: None,
+            #[cfg(feature = "subphase")]
+            sky: None,
             window, surface, config, crt
         });
-        #[cfg(all(feature = "subphase", target_os = "linux"))]
+        #[cfg(all(feature = "subphase", any(target_os = "linux", target_os = "macos")))]
         if self.standalone {
             self.open_visual(visual::Source::System);
             return;
@@ -303,7 +312,9 @@ impl Player {
     fn open_visual(&mut self, source: visual::Source) {
         let Some(live) = &mut self.live else { return };
         self.hits = Hits::default();
-        let show = self.last_show.take().unwrap_or_default();
+        let show = live.sky.take().map(|sky| sky.show)
+            .or_else(|| live.visual.take().map(|v| v.show))
+            .or_else(|| self.last_show.take()).unwrap_or_default();
         live.visual = Some(visual::Visual::new(&live.crt, live.config.format, show, source, self.standalone));
         live.window.request_redraw();
     }
@@ -312,9 +323,20 @@ impl Player {
     fn visual_key(&mut self, el: &ActiveEventLoop, key: Key<&str>, repeat: bool) -> bool {
         let live = self.live.as_mut().unwrap();
         let Some(v) = &mut live.visual else {
+            if repeat && matches!(key, Key::Character("N" | "n")) { return true; }
+            if self.app.drive.active && let Key::Character(c) = key {
+                if repeat && c.eq_ignore_ascii_case("b") {return true;}
+                if let Some(sky) = &mut live.sky {
+                    let k = c.to_ascii_lowercase();
+                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i") {
+                        return true;
+                    }
+                    if sky.show.key(&k) {live.window.request_redraw(); return true;}
+                }
+            }
             let source = match key {
                 Key::Character("v" | "V") => visual::Source::Radio,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Key::Character("s" | "S") => visual::Source::System,
                 _ => return false,
             };
@@ -325,7 +347,11 @@ impl Player {
             return true;
         }
         match key {
-            Key::Named(NamedKey::Escape) | Key::Character("v" | "V") => {
+            Key::Named(NamedKey::Escape) | Key::Character("v" | "V" | "n" | "N") => {
+                if matches!(key, Key::Character("n" | "N")) {
+                    if self.standalone { return true; }
+                    self.app.drive.active = true;
+                }
                 if self.standalone {
                     el.exit();
                 } else {
@@ -374,8 +400,25 @@ impl Player {
         #[cfg(not(feature = "subphase"))]
         let visual = false;
         if !visual {
+            #[cfg(feature = "subphase")]
+            let backdrop = if self.app.drive.active && !self.app.drive.classic {
+                let sky = live.sky.get_or_insert_with(|| {
+                    let mut show = self.last_show.take().unwrap_or_default();
+                    show.reset_audio();
+                    visual::Sky::new(&live.crt, show)
+                });
+                sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, self.app.drive.frozen || !self.app.playing());
+                self.app.drive.sky_mode = Some(sky.show.frame().mode.name());
+                Some(&sky.view)
+            } else {
+                if let Some(sky) = live.sky.take() { self.last_show = Some(sky.show); }
+                self.app.drive.sky_mode = None;
+                None
+            };
+            #[cfg(not(feature = "subphase"))]
+            let backdrop = None;
             let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
-            live.crt.upload(w, h, &self.fb);
+            live.crt.upload_with_sky(w, h, &self.fb, backdrop);
             live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
         }
         let due = self.captured.elapsed() >= Duration::from_secs(2) && live.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
@@ -437,7 +480,7 @@ impl Player {
 
     fn push_demo_block(&self, tick: u64) {
         #[cfg(feature = "subphase")]
-        if self.live.as_ref().is_some_and(|live| live.visual.is_some()) {
+        if self.live.as_ref().is_some_and(|live| live.visual.is_some() || live.sky.is_some()) {
             return visual::push_demo(&self.app.radio.meter, tick);
         }
         self.app.radio.meter.push_demo(tick as f32 * 0.05);
@@ -452,6 +495,9 @@ impl Player {
         if self.live.as_ref().is_some_and(|live| live.visual.is_some()) {
             return Duration::from_millis(16);
         }
+        if self.app.drive.active && !self.app.drive.frozen && self.app.playing() {
+            return Duration::from_millis(33);
+        }
         let moving = self.start.elapsed().as_secs_f32() < BOOT_HOLD + BOOT_FADE || self.app.playing() || self.app.status == copy::LOADING || self.app.needle.l > 0.001 || self.app.needle.peak_l > 0.001;
         Duration::from_millis(if moving { 50 } else { 250 })
     }
@@ -460,7 +506,7 @@ impl Player {
 impl ApplicationHandler for Player {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
-        if self.tray.is_none() && !self.app.demo {
+        if self.tray.is_none() && !self.standalone && !self.app.demo {
             self.tray = tray::Tray::new();
         }
         if self.live.is_none() && self.wants_window_at_start {
@@ -506,7 +552,7 @@ impl ApplicationHandler for Player {
         match event {
             WindowEvent::CloseRequested => {
                 // The music outlives the window. Nothing playing means nothing to stay for, except the Mac's menu bar item.
-                if !self.app.demo && (self.app.wants_music() || cfg!(target_os = "macos")) {
+                if !self.standalone && !self.app.demo && (self.app.wants_music() || cfg!(target_os = "macos")) {
                     self.live = None;
                     self.focused = false;
                 } else {
@@ -656,10 +702,14 @@ impl ApplicationHandler for Player {
                     None => self.open_window(el),
                 }
             }
+            #[cfg(all(target_os = "macos", feature = "subphase"))]
+            if let Some(source) = self.app.want_visual.take() {
+                self.open_visual(source);
+            }
             // The clock and the radio state run here, not in the paint, so they keep going while the window is hidden.
             if !self.standalone { self.app.update(); }
             #[cfg(target_os = "macos")]
-            {
+            if !self.standalone {
                 tray::Tray::poll(&mut self.app);
                 if let Some(t) = &mut self.tray {
                     t.update(&self.app);
@@ -699,6 +749,25 @@ fn warm_up(app: &mut App, t: f32) {
     }
 }
 
+#[cfg(feature = "subphase")]
+async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: subphase::ColorMode) -> Option<Vec<u8>> {
+    let mut app = App::demo();
+    app.saved.zoom = view.zoom;
+    app.drive.active = true;
+    app.drive.sky_mode = Some(mode.name());
+    warm_up(&mut app, t);
+    let mut pixels = vec![];
+    let (w, h) = frame(&mut app, &Font::load(), view.size, None, &mut Hits::default(), &mut pixels, &mut vec![]);
+    let show = visual::demo_at(t, scene, mode);
+    let (pw, ph) = ((view.size.0 * view.scale) as u32, (view.size.1 * view.scale) as u32);
+    crt::render_offscreen(pw, ph, |crt, _, encoder, target| {
+        let mut sky = visual::Sky::new(crt, show);
+        sky.render(crt, encoder);
+        crt.upload_with_sky(w, h, &pixels, Some(&sky.view));
+        crt.draw(target, encoder, view);
+    }).await
+}
+
 /// What the launcher sees when a player is running and not answering.
 const STUCK: i32 = 75;
 
@@ -721,8 +790,8 @@ fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
 fn main() {
     let standalone = flag("--system");
     if standalone {
-        if !cfg!(all(feature = "subphase", target_os = "linux")) {
-            eprintln!("--system requires Linux and the subphase feature");
+        if !cfg!(all(feature = "subphase", any(target_os = "linux", target_os = "macos"))) {
+            eprintln!("--system requires macOS or Linux and the subphase feature");
             std::process::exit(2);
         }
         if std::env::args().nth(1).as_deref() != Some("--system") ||
@@ -801,7 +870,7 @@ fn main() {
         let size = size_arg();
         let scale = num("--scale", 2.0);
         #[cfg(feature = "subphase")]
-        if flag("--subphase") {
+        if flag("--subphase") || (flag("--night-drive") && !flag("--classic-sky")) {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
             let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
             let mode = match arg("--color-mode").as_deref() {
@@ -813,7 +882,13 @@ fn main() {
                     std::process::exit(2);
                 }
             };
-            let pixels = pollster::block_on(visual::snapshot(w, h, num("--t", 1.0), scene, mode)).expect("no gpu adapter");
+            let t = num("--t", 1.0);
+            let pixels = if flag("--night-drive") {
+                let view = crt::View { size, scale, zoom: num("--zoom", 1.0) };
+                pollster::block_on(drive_snapshot(view, t, scene, mode))
+            } else {
+                pollster::block_on(visual::snapshot(w, h, t, scene, mode))
+            }.expect("no gpu adapter");
             image::RgbaImage::from_raw(w, h, pixels).unwrap().save(path).expect("write png");
             return;
         }
@@ -863,6 +938,8 @@ fn main() {
     let mut opened = if standalone { App::visual_only() } else if demo { App::demo() } else { App::open() };
     opened.stream_override = arg("--stream");
     opened.drive.active = flag("--night-drive");
+    #[cfg(feature = "subphase")]
+    { opened.drive.classic = flag("--classic-sky"); }
     if word.as_deref() == Some("window") {
         opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
     }
@@ -944,6 +1021,23 @@ mod tests {
     use super::*;
 
     /// The real render path with no window. Skips where the machine has no GPU adapter at all.
+    #[cfg(feature = "subphase")]
+    #[test]
+    fn night_drive_limits_colour_to_the_sky() {
+        let view = crt::View { size: (960., 600.), scale: 1., zoom: 1. };
+        let Some(pixels) = pollster::block_on(drive_snapshot(view, 8., 0, subphase::ColorMode::Unleashed)) else { return };
+        let mut neon = 0;
+        for (i, p) in pixels.chunks_exact(4).enumerate() {
+            if p[2] > p[0] && p[2] > 40 {
+                let (x, y) = (i % 960, i / 960);
+                assert!(y > 50 && y < 265, "colour outside the sky at {x}, {y}");
+                assert!(!(620..870).contains(&x) || !(115..175).contains(&y), "sky on the sign");
+                neon += 1;
+            }
+        }
+        assert!(neon > 500);
+    }
+
     #[test]
     fn headless_render_has_black_corners_and_only_amber() {
         let (mut app, font, mut hits, mut fb, mut boot_fb) = (App::demo(), Font::load(), Hits::default(), vec![], vec![]);

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BLIKSEM Night Drive Demo
+Comment=Preview the reactive skyline with simulated techno and radio stations
+Exec=bliksem-subphase --demo --night-drive
+Icon=subphase
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=night drive;music;techno;visualizer;subphase;

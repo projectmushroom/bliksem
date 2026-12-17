@@ -709,7 +709,7 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
         if right >= 55 {
             use crate::visual::Source;
             button(g, hits, cols - 40, 0, "[V RADIO]", BRIGHT, None, Action::Visual(Source::Radio));
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             button(g, hits, cols - 30, 0, "[S SYSTEM]", BRIGHT, None, Action::Visual(Source::System));
             if right >= 66 {
                 g.put(cols - 48, 0, " VISUAL ", AMBER);
@@ -805,7 +805,7 @@ mod tests {
         (r.x, r.y)
     }
 
-    #[cfg(all(feature = "subphase", target_os = "linux"))]
+    #[cfg(all(feature = "subphase", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn visual_buttons_work_without_a_key_and_leave_the_radio_idle() {
         use crate::visual::Source;

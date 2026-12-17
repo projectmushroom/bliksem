@@ -11,6 +11,10 @@ use std::time::Instant;
 pub struct Drive {
     pub active: bool,
     pub frozen: bool,
+    #[cfg(feature = "subphase")]
+    pub classic: bool,
+    /// Set only when the renderer supplies a live sky texture.
+    pub sky_mode: Option<&'static str>,
     /// Channel and track shown on the sign. Never tune a replacement track from a stale click.
     pub exit: Option<(i64, i64)>,
     pub distance: f32,
@@ -166,6 +170,17 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
     g.put(11, 0, "NIGHT DRIVE", BRIGHT);
     let back = if g.cols >= 40 { copy::TERMINAL } else { "[ N ]" };
     button(g, hits, g.cols - back.len() - 1, 0, back, AMBER, None, Action::NightDrive);
+    #[cfg(feature = "subphase")]
+    if g.cols >= 54 {
+        let label = if app.drive.classic { "[B SKY OFF]" } else { "[B SKY ON]" };
+        button(g, hits, 24, 0, label, BRIGHT, None, Action::Sky);
+        if g.cols >= 73 && let Some(mode) = app.drive.sky_mode {
+            g.put(36, 0, &format!("M {}  C RGB", mode.to_uppercase()), AMBER);
+        }
+        if g.cols >= 88 {
+            button(g, hits, g.cols - back.len() - 14, 0, "[V VISUAL]", BRIGHT, None, Action::Visual(crate::visual::Source::Radio));
+        }
+    }
     if large {
         g.put(0, 1, &"─".repeat(g.cols), DIM);
         g.put(0, g.rows - 3, &"─".repeat(g.cols), DIM);

@@ -9,7 +9,7 @@ struct Uniforms {
     scale: f32,
     zoom: f32,
     srgb: f32,
-    _pad: f32,
+    sky: f32,
 }
 
 /// What the shader needs to know about the output.
@@ -34,6 +34,7 @@ pub struct Crt {
 struct Source {
     texture: wgpu::Texture,
     bind: wgpu::BindGroup,
+    sky: Option<wgpu::TextureView>,
     size: (u32, u32),
 }
 
@@ -64,6 +65,16 @@ impl Crt {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -105,7 +116,11 @@ impl Crt {
 
     /// Upload the painted screen. `rgba` is width x height x 4, in font pixels.
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) {
-        if self.source.as_ref().map(|s| s.size) != Some((width, height)) {
+        self.upload_with_sky(width, height, rgba, None);
+    }
+
+    pub fn upload_with_sky(&mut self, width: u32, height: u32, rgba: &[u8], sky: Option<&wgpu::TextureView>) {
+        if self.source.as_ref().is_none_or(|s| s.size != (width, height) || s.sky.as_ref() != sky) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("screen"),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -125,9 +140,10 @@ impl Crt {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky.unwrap_or(&view)) },
                 ],
             });
-            self.source = Some(Source { texture, bind, size: (width, height) });
+            self.source = Some(Source { texture, bind, sky: sky.cloned(), size: (width, height) });
         }
         let source = self.source.as_ref().unwrap();
         self.queue.write_texture(
@@ -150,7 +166,7 @@ impl Crt {
                 scale: view.scale,
                 zoom: view.zoom,
                 srgb: if self.srgb { 1.0 } else { 0.0 },
-                _pad: 0.0,
+                sky: if source.sky.is_some() { 1.0 } else { 0.0 },
             }),
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

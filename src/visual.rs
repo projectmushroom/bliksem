@@ -1,15 +1,36 @@
 //! BLIKSEM owns playback, keyboard focus, window lifetime and presentation.
 //! Only one input feeds the show. The monitor lives exactly as long as its view.
+#[cfg(target_os = "macos")]
+use crate::mac_capture::Capture;
 use crate::{crt::Crt, meter::Meter};
 use std::time::{Duration, Instant};
-use subphase::{Capture, ColorMode, Renderer, Show};
+#[cfg(not(target_os = "macos"))]
+use subphase::Capture;
+use subphase::{ColorMode, Renderer, Show};
 use winit::keyboard::{Key, NamedKey};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
     Radio,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     System,
+}
+
+/// Core Audio supplies either one interleaved buffer or separate planes.
+/// Average the stereo pair, leaving single-channel devices at unity gain.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn mono<'a>(
+    first: &'a [f32],
+    channels: usize,
+    second: &'a [f32],
+) -> impl Iterator<Item = f32> + 'a {
+    first
+        .chunks_exact(channels.max(1))
+        .enumerate()
+        .map(move |(i, frame)| {
+            let right = frame.get(1).or_else(|| second.get(i)).unwrap_or(&frame[0]);
+            (frame[0] + right) * 0.5
+        })
 }
 
 pub struct Visual {
@@ -53,7 +74,7 @@ impl Visual {
     fn select(&mut self, source: Source) {
         self.input = match source {
             Source::Radio => None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Source::System => Some(Capture::default()),
         };
         self.show.reset_audio();
@@ -74,7 +95,7 @@ impl Visual {
             "[O OUTPUT] [M MODE] [C RGB] [F FULL] [Q QUIT]"
         } else if self.system() {
             "[S RADIO] [O OUTPUT] [M MODE] [C RGB] [V BACK]"
-        } else if cfg!(target_os = "linux") {
+        } else if cfg!(any(target_os = "linux", target_os = "macos")) {
             "[S SYSTEM] [M MODE] [C RGB] [F FULL] [V BACK]"
         } else {
             "[R MIX] [M MODE] [C RGB] [F FULL] [V BACK]"
@@ -94,7 +115,7 @@ impl Visual {
                 self.help = !self.help;
                 true
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Key::Character("s" | "S") if !self.standalone => {
                 self.select(if self.system() {
                     Source::Radio
@@ -175,6 +196,80 @@ impl Visual {
         self.gpu.draw(&crt.queue, encoder, target, size, frame, hud);
     }
 }
+
+/// A trimmed, wide view of the same show, composited behind the city by the CRT.
+/// Retaining the last texture lets Freeze stop the sky without pausing the radio.
+pub struct Sky {
+    pub show: Show,
+    pub view: wgpu::TextureView,
+    gpu: Renderer,
+    last: Option<Instant>,
+    cursor: usize,
+    samples: Vec<(f32, f32)>,
+}
+impl Sky {
+    const SIZE: [u32; 2] = [1152, 384];
+
+    pub fn new(crt: &Crt, show: Show) -> Self {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let [width, height] = Self::SIZE;
+        let view = crt
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Night Drive sky"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Self {
+            show,
+            view,
+            gpu: Renderer::new(&crt.device, format),
+            last: None,
+            cursor: 0,
+            samples: Vec::new(),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        meter: &Meter,
+        crt: &Crt,
+        encoder: &mut wgpu::CommandEncoder,
+        frozen: bool,
+    ) {
+        let now = Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map(|previous| now.duration_since(previous).as_secs_f32());
+        if frozen && dt.is_some() {
+            return;
+        }
+        let rate = meter.fresh(&mut self.cursor, &mut self.samples);
+        self.show
+            .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
+        self.show.advance(dt.unwrap_or_default());
+        self.render(crt, encoder);
+    }
+
+    pub fn render(&mut self, crt: &Crt, encoder: &mut wgpu::CommandEncoder) {
+        let frame = self.show.frame();
+        self.gpu
+            .draw(&crt.queue, encoder, &self.view, Self::SIZE, frame, None);
+    }
+}
+
 /// A 50 ms block for the silent visual demo. The simulated breakdown and
 /// bass return pass through the same meter and analyzer as a real stream.
 pub fn push_demo(meter: &Meter, tick: u64) {
@@ -197,13 +292,7 @@ pub fn push_demo(meter: &Meter, tick: u64) {
     meter.push_samples(&samples, 44100);
 }
 
-pub async fn snapshot(
-    width: u32,
-    height: u32,
-    t: f32,
-    scene: usize,
-    mode: ColorMode,
-) -> Option<Vec<u8>> {
+pub fn demo_at(t: f32, scene: usize, mode: ColorMode) -> Show {
     let meter = Meter::default();
     let mut show = Show::default();
     show.select(scene);
@@ -218,6 +307,17 @@ pub async fn snapshot(
         show.feed(rate, samples.iter().map(|(l, r)| (l + r) * 0.5));
         show.advance(0.05);
     }
+    show
+}
+
+pub async fn snapshot(
+    width: u32,
+    height: u32,
+    t: f32,
+    scene: usize,
+    mode: ColorMode,
+) -> Option<Vec<u8>> {
+    let show = demo_at(t, scene, mode);
     crate::crt::render_offscreen(width, height, |crt, format, encoder, view| {
         let mut renderer = Renderer::new(&crt.device, format);
         renderer.draw(
@@ -237,7 +337,7 @@ mod tests {
     use super::*;
     use crate::meter::Levels;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn switching_inputs_resets_the_beat_but_keeps_the_look() {
         pollster::block_on(crate::crt::render_offscreen(
@@ -267,6 +367,17 @@ mod tests {
                 assert!(standalone.system());
             },
         ));
+    }
+
+    #[test]
+    fn core_audio_mono_planar_and_interleaved_buffers() {
+        let left = [0.25, 0.75, -0.5];
+        let right = [-0.25, 0.25, 0.0];
+        let stereo = [0.25, -0.25, 0.75, 0.25, -0.5, 0.0];
+        assert_eq!(mono(&left, 1, &[]).collect::<Vec<_>>(), left);
+        assert_eq!(mono(&left, 1, &right).collect::<Vec<_>>(), [0., 0.5, -0.25]);
+        assert_eq!(mono(&stereo, 2, &[]).collect::<Vec<_>>(), [0., 0.5, -0.25]);
+        assert_eq!(mono(&[], 0, &[]).count(), 0);
     }
 
     #[test]

@@ -9,6 +9,8 @@ const HORIZON: i32 = 76;
 struct Scene {
     pixels: Vec<u8>,
     seed: u32,
+    // Geometry occludes the sky, but a halo only adds light.
+    sky: Option<Vec<bool>>,
 }
 
 impl Scene {
@@ -21,7 +23,9 @@ impl Scene {
         let left = x.clamp(0, W);
         let right = (x + w).clamp(0, W);
         for row in y.max(0)..(y + h).min(H) {
-            self.pixels[(row * W + left) as usize..(row * W + right) as usize].fill(light);
+            let span = (row * W + left) as usize..(row * W + right) as usize;
+            self.pixels[span.clone()].fill(light);
+            if let Some(mask) = &mut self.sky { mask[span].fill(false); }
         }
     }
 
@@ -37,7 +41,7 @@ impl Scene {
         }
     }
 
-    fn city(&mut self, pulse: f32) {
+    fn city(&mut self, pulse: f32, live_sky: bool) {
         for y in 0..HORIZON {
             self.rect(0, y, W, 1, 10 + (110 * y.pow(3) / HORIZON.pow(3)) as u8);
         }
@@ -58,6 +62,11 @@ impl Scene {
         for _ in 0..36 {
             let (x, y, w) = (self.rand(200), self.rand(24) + 27, self.rand(33));
             self.rect(x, y, w, 1, 48 + y as u8 / 2);
+        }
+        // Preserve the original random sequence and skyline when switching skies.
+        if live_sky {
+            self.pixels.fill(0);
+            self.sky = Some(vec![true; self.pixels.len()]);
         }
         // Three layers of buildings, with a valley around the vanishing point.
         for layer in 0..3 {
@@ -215,8 +224,8 @@ impl Scene {
 }
 
 pub(super) fn paint(out: &mut [u8], width: usize, layout: &Layout, drive: &Drive, id: i64) {
-    let mut scene = Scene { pixels: vec![0; (W * H) as usize], seed: id as u32 };
-    scene.city(drive.pulse);
+    let mut scene = Scene { pixels: vec![0; (W * H) as usize], seed: id as u32, sky: None };
+    scene.city(drive.pulse, drive.sky_mode.is_some());
     scene.road(drive.distance, drive.pulse);
     scene.coupe(drive.pulse);
     let top = layout.top * CELL_H;
@@ -241,6 +250,10 @@ pub(super) fn paint(out: &mut [u8], width: usize, layout: &Layout, drive: &Drive
     let columns: Vec<_> = (0..width).map(|x| x * W as usize / width).collect();
     for dy in 0..height {
         let row = dy * H as usize / height * W as usize;
+        // The sky texture is 3:1. Match its horizontal scale on both axes,
+        // then encode the vertical coordinate in alpha. 255 stays opaque.
+        let center = height as f32 * HORIZON as f32 / H as f32 * 0.40;
+        let v = (200.0 * (0.49 + (dy as f32 - center) * 3.0 * 0.81 / width as f32)).clamp(0., 200.) as u8;
         let at = (top + dy) * width * 4;
         let sign = (a..b).contains(&dy);
         let repeat = dy > 0 && (dy - 1) * H as usize / height == dy * H as usize / height && dy != b;
@@ -251,7 +264,9 @@ pub(super) fn paint(out: &mut [u8], width: usize, layout: &Layout, drive: &Drive
                 out.copy_within(start - width * 4..end - width * 4, start);
             } else {
                 for (pixel, &sx) in out[start..end].chunks_exact_mut(4).zip(&columns[from..to]) {
-                    pixel.copy_from_slice(&palette[scene.pixels[row + sx] as usize]);
+                    let value = scene.pixels[row + sx];
+                    pixel.copy_from_slice(&palette[value as usize]);
+                    if scene.sky.as_ref().is_some_and(|mask| mask[row + sx]) { pixel[3] = v; }
                 }
             }
         };

@@ -6,11 +6,13 @@ struct U {
     scale: f32,     // device pixels per point
     zoom: f32,
     srgb: f32,      // 1 when the surface applies its own gamma
-    _pad: f32,
+    sky: f32,
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> u: U;
+
+@group(0) @binding(3) var sky: texture_2d<f32>;
 
 const TAU = 6.2831853;
 const CURVE = 0.045;
@@ -69,6 +71,17 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     col *= 1.0 - 0.22 * d * d;
     // One phosphor: brightness tops out here. Clipping per channel would let green catch up and turn fills yellow.
     col = min(col.r, 1.0) * vec3f(1.0, 168.0 / 255.0, 31.0 / 255.0);
+    // The road, sign and dashboard are opaque. Bend the sky through the
+    // same glass, placing its focal point left of the exit sign.
+    let f = (p - PAD) / u.zoom;
+    if u.sky > 0.5 && all(f >= vec2f(0.)) && all(f < u.src) {
+        let mask = textureLoad(tex, vec2i(f), 0).a;
+        if mask < .8 {
+            let q = vec2f(.5 + (f.x/u.src.x - .415)*.81, mask * (255./200.));
+            let light = textureSampleLevel(sky, smp, q, 0.).rgb;
+            col += light * (.98 - .16*d) * (.45 + .55*scan);
+        }
+    }
     if u.srgb > 0.5 { col = pow(max(col, vec3f(0.0)), vec3f(2.2)); }
     return vec4f(col, 1.0);
 }

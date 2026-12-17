@@ -326,6 +326,8 @@ pub enum Action {
     #[cfg(feature = "subphase")]
     Visual(crate::visual::Source),
     NightDrive,
+    #[cfg(feature = "subphase")]
+    Sky,
     Freeze,
     Browse(i32),
     TakeExit(i64, i64),
@@ -1250,6 +1252,8 @@ impl App {
         match action {
             #[cfg(feature = "subphase")]
             Action::Visual(source) => self.want_visual = Some(source),
+            #[cfg(feature = "subphase")]
+            Action::Sky => self.drive.classic = !self.drive.classic,
             Action::NightDrive => {
                 self.drive.active = !self.drive.active;
                 self.drive.exit = None;
@@ -1398,6 +1402,8 @@ impl App {
         }
         match input {
             Input::Text(t) if t.eq_ignore_ascii_case("n") => self.act(Action::NightDrive),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && t.eq_ignore_ascii_case("b") => self.act(Action::Sky),
             Input::Escape if self.drive.active => self.act(Action::NightDrive),
             Input::Left if self.drive.active => self.act(Action::Browse(-1)),
             Input::Right if self.drive.active => self.act(Action::Browse(1)),

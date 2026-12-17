@@ -51,6 +51,10 @@ impl Tray {
             let _ = menu.append(&MenuItem::with_id(format!("c:{}", c.id), &c.name, true, None));
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
+        #[cfg(feature = "subphase")]
+        for (id, title) in [("radio-vis", "Radio visuals"), ("system-vis", "System audio visuals")] {
+            let _ = menu.append(&MenuItem::with_id(id, title, true, None));
+        }
         let _ = menu.append(&MenuItem::with_id("show", "show bliksem", true, None));
         let _ = menu.append(&MenuItem::with_id("quit", "fok off (quit)", true, None));
         self.icon.set_menu(Some(Box::new(menu)));
@@ -62,6 +66,12 @@ impl Tray {
                 "toggle" => app.act(Action::Toggle),
                 "like" => app.act(Action::Like),
                 "show" => app.want_window = true,
+                #[cfg(feature = "subphase")]
+                id @ ("radio-vis" | "system-vis") => {
+                    use crate::visual::Source;
+                    app.want_window = true;
+                    app.act(Action::Visual(if id == "radio-vis" { Source::Radio } else { Source::System }));
+                }
                 "quit" => app.want_quit = true,
                 id => {
                     if let Some(c) = id.strip_prefix("c:").and_then(|n| n.parse().ok()) {

@@ -12,7 +12,7 @@ shader: curved glass, phosphor glow, scanlines, vignette. One colour only, like 
 same phosphor at a different brightness. Album art gets pixelated and turned amber too. All the copy lives in
 `src/copy.rs`, so tune the swearing there.
 
-On Linux, run `bliksem --system` to go straight to visuals for your browser, music player or other desktop audio. No account needed.
+On Linux and macOS 14.2 or later, run `bliksem --system` to go straight to visuals for your browser, music player or other desktop audio. No account needed.
 
 Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
@@ -49,7 +49,7 @@ likes and habits. To build it yourself: `packaging/mac/build.sh`.
 |---|---|
 | `Space` | play or stop |
 | `V` | visualize BLIKSEM playback or return to the player |
-| `S` | visualize system audio or switch between System and Radio on Linux |
+| `S` | visualize system audio or switch between System and Radio |
 | `N` | switch between the terminal and Night Drive |
 | `↑` `↓` | hop channels |
 | `F`, `F11` | fullscreen, `Esc` to leave |
@@ -77,15 +77,17 @@ speaks MPRIS, so media keys and Omarchy's media widget just work.
 Choose what drives the visuals in the **Now Playing** header. Keyboard shortcuts work when you’re outside a text field.
 
 - **V Radio** taps the player's own audio, including rewind. Space and the up/down arrows still control playback. There’s no second stream.
-- **S System** listens to the selected Linux playback output. Press **O** to cycle through outputs and back to **Auto**, which follows the default. Pinning an output only changes what BLIKSEM monitors. If it disconnects, BLIKSEM waits for it to return.
+- **S System** listens to the selected playback output. Press **O** to cycle through outputs and back to **Auto**, which follows the default. Pinning an output only changes what BLIKSEM monitors. If it disconnects, BLIKSEM waits for it to return.
 - Press **S** during visuals to switch feeds. Playback continues, so the system mix includes BLIKSEM if it is playing there. Stop it first if you only want the browser. The new input gets a fresh beat estimate and keeps your scene, colour mode and delay.
 - **V**, **Esc** or a click on the scene returns to the radio and releases the monitor. **F** toggles fullscreen. Move the pointer to reveal buttons or press **?** for shortcuts.
 
 ### Visualizer only
 
-Run `bliksem --system` on Linux. This launch skips saved radio data, playback, update checks and the radio control socket. It can run alongside an existing player. **Esc** or **Q** quits. **O** selects the output here too.
+Run `bliksem --system` on Linux or open a separate copy on Mac with `open -n /Applications/BLIKSEM.app --args --system`. This launch skips saved radio data, playback, update checks and the radio control socket. It can run alongside an existing player. **Esc** or **Q** quits. **O** selects the output here too.
 
-Both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeWire’s PulseAudio service. Everything mixed into that output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
+On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) on the selected device. Allow system audio recording when macOS asks. If the app stays silent, check System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it. Protected playback can be silent. The Mac menu bar also has **Radio visuals** and **System audio visuals**.
+
+On **Linux**, both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeWire’s PulseAudio service. Everything mixed into that output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
 
 ### Colour and movement
 
@@ -102,7 +104,7 @@ Both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeW
 | [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
 
 The default build includes the optional `subphase` Cargo feature. Build with `cargo build --no-default-features` to leave it out.
-The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and Linux monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
+The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and output monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
 
 Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
 `cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
@@ -111,18 +113,20 @@ For the local launchers, install `dev/bliksem-*.desktop` under `~/.local/share/a
 
 ## Night Drive
 
-![Night Drive with an exit for a liked track on Underground Techno](docs/night-drive.png)
+![Night Drive with a live Subphase sky over the city](docs/night-drive-live.png)
 
 Press `N` or click `[ N NIGHT DRIVE ]` above Now Playing. Each channel has its own skyline.
 The road follows the estimated BPM and the lights pulse with the music. Click `[ FREEZE ]` to hold
 the scenery while the music and spectrum keep going.
+
+With Subphase enabled, the radio drives a second layer behind the skyline. **B** switches between this and the [original moon](docs/night-drive.png). **M** cycles colour modes, **C** changes palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
 
 Use `←` and `→` to read what's playing on other channels. Browsing uses DI's on-air data and leaves
 your stream and rewind buffer alone. Press `Enter` or click the sign to take the exit. Changing
 channels clears rewind as usual. The up and down keys still switch channels immediately.
 
 Press `N` to return to the terminal. Try it without a listen key with `cargo run --release -- --demo --night-drive`.
-The demo uses fictional tracks and simulated meters. It's silent.
+The demo uses fictional tracks and simulated meters. It's silent. Add `--classic-sky` to start with the original moon. On Mac, run `packaging/mac/try-visuals.command` from the source tree to build the universal app and try the demo or system audio without signing into DI.fm.
 
 ## Listening controls
 
