@@ -1,0 +1,213 @@
+use crate::Frame;
+use wgpu::*;
+
+const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+struct History {
+    views: [TextureView; 2],
+    feedback: [BindGroup; 2],
+    present: [BindGroup; 2],
+    size: [u32; 2],
+    next: usize,
+}
+
+/// Device-local resources only. The host owns the window, swapchain and submission.
+pub struct Renderer {
+    device: Device,
+    scene: RenderPipeline,
+    present: RenderPipeline,
+    sampler: Sampler,
+    uniforms: Buffer,
+    srgb: bool,
+    history: Option<History>,
+    hud: Texture,
+    labels: [String; 2],
+}
+
+fn texture(device: &Device, [width, height]: [u32; 2], usage: TextureUsages) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("Subphase"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: FORMAT,
+        usage: usage | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+impl Renderer {
+    pub fn new(device: &Device, format: TextureFormat) -> Self {
+        let shader = device.create_shader_module(include_wgsl!("show.wgsl"));
+        let pipeline = |name: &str, format: TextureFormat| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            device: device.clone(),
+            scene: pipeline("scene_fs", FORMAT),
+            present: pipeline("present", format),
+            sampler: device.create_sampler(&SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }),
+            uniforms: device.create_buffer(&BufferDescriptor {
+                label: Some("Subphase frame"),
+                size: 80,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            srgb: format.is_srgb(),
+            history: None,
+            hud: texture(device, [640, 64], TextureUsages::COPY_DST),
+            labels: Default::default(),
+        }
+    }
+
+    fn resize(&mut self, size: [u32; 2]) {
+        let views = [(); 2].map(|_| {
+            texture(&self.device, size, TextureUsages::RENDER_ATTACHMENT)
+                .create_view(&Default::default())
+        });
+        let hud = self.hud.create_view(&Default::default());
+        let groups = |pipeline: &RenderPipeline, count: usize| {
+            let layout = pipeline.get_bind_group_layout(0);
+            [0, 1].map(|i| {
+                self.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Subphase textures"),
+                    layout: &layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: self.uniforms.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::TextureView(&views[i]),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: BindingResource::Sampler(&self.sampler),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureView(&hud),
+                        },
+                    ][..count],
+                })
+            })
+        };
+        self.history = Some(History {
+            feedback: groups(&self.scene, 3),
+            present: groups(&self.present, 4),
+            views,
+            size,
+            next: 0,
+        });
+    }
+
+    /// Encode one frame per submission. Two history targets prevent an
+    /// attachment from being sampled while it is being written.
+    pub fn draw(
+        &mut self,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        [width, height]: [u32; 2],
+        f: Frame,
+        hud: Option<[&str; 2]>,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (w, h) = (width as f32, height as f32);
+        let scale = (1920. / w).min(1200. / h).min(1.);
+        let size = [w, h].map(|v| (v * scale).round().max(1.) as u32);
+        let reset = self.history.as_ref().is_none_or(|old| old.size != size);
+        if reset {
+            self.resize(size);
+        }
+        if let Some(lines) = hud
+            && self.labels != lines
+        {
+            self.labels = lines.map(str::to_owned);
+            let pixels = crate::hud::paint(lines);
+            queue.write_texture(
+                self.hud.as_image_copy(),
+                &pixels,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(640 * 4),
+                    rows_per_image: None,
+                },
+                self.hud.size(),
+            );
+        }
+        let a = f.audio;
+        let params = [
+            [
+                size[0] as f32,
+                size[1] as f32,
+                f.scene as f32,
+                f.palette as f32,
+            ],
+            [f.time as f32, f.motion as f32, f.seed, f.change],
+            [a.bass, a.body, a.air, a.kick],
+            [
+                a.drop,
+                f.intensity as f32,
+                (!reset) as u8 as f32,
+                (f.dt * 60.).clamp(0.15, 4.),
+            ],
+            [w, h, self.srgb as u8 as f32, hud.is_some() as u8 as f32],
+        ];
+        queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&params));
+        let history = self.history.as_mut().unwrap();
+        let i = history.next;
+        for (view, pipeline, bind) in [
+            (&history.views[i], &self.scene, &history.feedback[1 - i]),
+            (target, &self.present, &history.present[i]),
+        ] {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::BLACK),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        history.next = 1 - i;
+    }
+}

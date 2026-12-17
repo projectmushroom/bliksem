@@ -46,6 +46,7 @@ likes and habits. To build it yourself: `packaging/mac/build.sh`.
 | | |
 |---|---|
 | `Space` | play or stop |
+| `V` | enter or leave Subphase |
 | `↑` `↓` | hop channels |
 | `F`, `F11` | fullscreen, `Esc` to leave |
 | `Cmd`/`Ctrl` `+` `-` `0` | zoom |
@@ -66,6 +67,32 @@ on the player's status bar to make it a window, a window on a workspace of its o
 
 **From anywhere:** `bliksem toggle`, `next`, `prev`, `like`, `show`, `window`, `status`, `update`, `quit`. It also
 speaks MPRIS, so media keys and Omarchy's media widget just work.
+
+## Subphase
+
+Press **V** with no text field focused to turn the player window into a live visualizer.
+Press **V**, **Esc** or click to return. Space still plays or stops, the up and down arrows hop channels, and **F** switches fullscreen.
+Move the pointer to bring the controls back.
+
+| Key | While visuals are showing |
+|---|---|
+| 1–5 or ← → | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
+| R | Shuffle the scene, geometry and palette |
+| A | Switch between automatic cuts and holding this scene |
+| I | Cycle Drift, Drive and Peak |
+| C | Cycle palettes |
+| [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
+
+The default build includes the optional `subphase` Cargo feature. Build with `cargo build --no-default-features` to leave it out.
+The bundled crate in `plugins/subphase` takes fresh PCM from the output meter and renders through the existing wgpu device.
+It follows what the player plays, including rewind. It opens no microphone, system monitor or additional DI.fm connection.
+The host owns the surface and event loop. The GPU resources live only while visuals are open.
+The separate Subphase desktop app handles system audio for other players.
+
+Run `cargo run --release -- --demo --subphase` for the silent demo. To check a scene without a window, use
+`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1`.
+To try this build alongside the Omarchy install, copy the release binary to `~/.local/bin/bliksem-subphase`.
+For live playback quit any running BLIKSEM first. A second launch normally forwards to the running player.
 
 ## Listening controls
 

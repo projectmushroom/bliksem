@@ -31,6 +31,8 @@ mod screen;
 #[cfg(target_os = "macos")]
 mod tray;
 mod update;
+#[cfg(feature = "subphase")]
+mod visual;
 
 use app::{App, Input, Opens, Outcome};
 use grid::*;
@@ -167,6 +169,8 @@ struct Live {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     crt: crt::Crt,
+    #[cfg(feature = "subphase")]
+    visual: Option<visual::Visual>,
 }
 
 struct Player {
@@ -178,6 +182,7 @@ struct Player {
     fb: Vec<u8>,
     boot_fb: Vec<u8>,
     demo: bool,
+    demo_tick: u64,
     start: Instant,
     frames: u64,
     captured: Instant,
@@ -266,7 +271,11 @@ impl Player {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&crt.device, &config);
-        self.live = Some(Live { window, surface, config, crt });
+        self.live = Some(Live {
+            #[cfg(feature = "subphase")]
+            visual: (flag("--subphase") && self.app.focus == app::Focus::None).then(|| visual::Visual::new(&crt, format)),
+            window, surface, config, crt
+        });
     }
 
     fn render(&mut self) {
@@ -288,11 +297,21 @@ impl Player {
         };
         let age = self.start.elapsed().as_secs_f32();
         let painting = Instant::now();
-        let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
-        live.crt.upload(w, h, &self.fb);
         let view = output.texture.create_view(&Default::default());
         let mut encoder = live.crt.device.create_command_encoder(&Default::default());
-        live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
+        #[cfg(feature = "subphase")]
+        let visual = if let Some(v) = &mut live.visual {
+            live.window.set_cursor_visible(Instant::now() < v.hud_until);
+            v.draw(&self.app.radio.meter, &live.crt, &mut encoder, &view, [live.config.width, live.config.height]);
+            true
+        } else { false };
+        #[cfg(not(feature = "subphase"))]
+        let visual = false;
+        if !visual {
+            let (w, h) = frame(&mut self.app, &self.font, size, Some(age), &mut self.hits, &mut self.fb, &mut self.boot_fb);
+            live.crt.upload(w, h, &self.fb);
+            live.crt.draw(&view, &mut encoder, crt::View { size, scale, zoom: self.app.saved.zoom });
+        }
         let due = self.captured.elapsed() >= Duration::from_secs(2) && live.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         match self.capture.as_ref().filter(|_| due) {
             Some(path) => {
@@ -355,6 +374,10 @@ impl Player {
         if self.live.is_none() {
             return Duration::from_millis(200);
         }
+        #[cfg(feature = "subphase")]
+        if self.live.as_ref().is_some_and(|live| live.visual.is_some()) {
+            return Duration::from_millis(16);
+        }
         let moving = self.start.elapsed().as_secs_f32() < BOOT_HOLD + BOOT_FADE || self.app.playing() || self.app.status == copy::LOADING || self.app.needle.l > 0.001 || self.app.needle.peak_l > 0.001;
         Duration::from_millis(if moving { 50 } else { 250 })
     }
@@ -375,6 +398,27 @@ impl ApplicationHandler for Player {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if self.live.is_none() {
             return;
+        }
+        #[cfg(feature = "subphase")]
+        {
+            let live = self.live.as_mut().unwrap();
+            if let Some(visual) = &mut live.visual {
+                match &event {
+                    WindowEvent::CursorMoved { .. } => {
+                        visual.wake();
+                        live.window.set_cursor(CursorIcon::Default);
+                        return;
+                    }
+                    WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                        live.visual = None;
+                        live.window.set_cursor_visible(true);
+                        live.window.request_redraw();
+                        return;
+                    }
+                    WindowEvent::MouseWheel { .. } => return,
+                    _ => {}
+                }
+            }
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -403,6 +447,27 @@ impl ApplicationHandler for Player {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let command = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
+                #[cfg(feature = "subphase")]
+                if self.app.focus == app::Focus::None && !command && !self.mods.alt_key() {
+                    let live = self.live.as_mut().unwrap();
+                    let key = event.logical_key.as_ref();
+                    let toggle = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
+                    if toggle || (live.visual.is_some() && key == Key::Named(NamedKey::Escape)) {
+                        if !event.repeat {
+                            if live.visual.take().is_none() {
+                                live.visual = Some(visual::Visual::new(&live.crt, live.config.format));
+                                self.hits = Hits::default();
+                            }
+                            live.window.set_cursor_visible(true);
+                            live.window.request_redraw();
+                        }
+                        return;
+                    }
+                    if live.visual.as_mut().is_some_and(|v| v.key(key)) {
+                        live.window.request_redraw();
+                        return;
+                    }
+                }
                 let input = match event.logical_key.as_ref() {
                     Key::Character(c) if command => c.chars().next().map(Input::Command),
                     Key::Named(NamedKey::Backspace) => Some(Input::Backspace),
@@ -431,6 +496,11 @@ impl ApplicationHandler for Player {
                         eprintln!("key {input:?} focus {:?}", self.app.focus);
                     }
                     let outcome = self.app.input(input);
+                    #[cfg(feature = "subphase")]
+                    if self.app.focus != app::Focus::None && let Some(live) = &mut self.live {
+                        live.visual = None;
+                        live.window.set_cursor_visible(true);
+                    }
                     self.outcome(el, outcome);
                 }
                 self.redraw_soon();
@@ -516,7 +586,12 @@ impl ApplicationHandler for Player {
                 }
             }
             if self.demo {
-                self.app.radio.meter.push_demo(self.start.elapsed().as_secs_f32());
+                // Each demo block contains 50 ms, even when drawing at 60 Hz.
+                let tick = self.start.elapsed().as_millis() as u64 / 50;
+                if tick >= self.demo_tick {
+                    self.app.radio.meter.push_demo(tick as f32 * 0.05);
+                    self.demo_tick = tick + 1;
+                }
             }
             self.redraw_soon();
             self.next = now + self.frame_gap();
@@ -632,6 +707,14 @@ fn main() {
     if let Some(path) = arg("--snap") {
         let size = size_arg();
         let scale = num("--scale", 2.0);
+        #[cfg(feature = "subphase")]
+        if flag("--subphase") {
+            let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+            let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
+            let pixels = pollster::block_on(visual::snapshot(w, h, num("--t", 1.0), scene)).expect("no gpu adapter");
+            image::RgbaImage::from_raw(w, h, pixels).unwrap().save(path).expect("write png");
+            return;
+        }
         let mut app = App::demo();
         app.saved.zoom = num("--zoom", 1.0);
         slots_arg(&mut app);
@@ -689,6 +772,7 @@ fn main() {
         fb: vec![],
         boot_fb: vec![],
         demo,
+        demo_tick: 0,
         start: Instant::now(),
         frames: 0,
         captured: Instant::now(),

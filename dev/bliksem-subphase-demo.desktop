@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BLIKSEM Subphase Demo
+Comment=Explore Subphase in BLIKSEM with a silent simulated stream
+Exec=bliksem-subphase --demo --subphase
+Icon=subphase
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=music;laser;techno;visualizer;

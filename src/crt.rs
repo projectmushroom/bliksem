@@ -202,11 +202,17 @@ impl Crt {
 
 /// Render without a window and return RGBA pixels. No display needed.
 pub async fn headless(width: u32, height: u32, fb: (u32, u32, &[u8]), view: View) -> Option<Vec<u8>> {
+    render_offscreen(width, height, |crt, _, encoder, target| {
+        crt.upload(fb.0, fb.1, fb.2);
+        crt.draw(target, encoder, view);
+    }).await
+}
+
+pub async fn render_offscreen(width: u32, height: u32, draw: impl FnOnce(&mut Crt, wgpu::TextureFormat, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Option<Vec<u8>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut crt = Crt::new(&adapter, format).await;
-    crt.upload(fb.0, fb.1, fb.2);
     let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let target = crt.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("headless"),
@@ -219,6 +225,6 @@ pub async fn headless(width: u32, height: u32, fb: (u32, u32, &[u8]), view: View
         view_formats: &[],
     });
     let mut encoder = crt.device.create_command_encoder(&Default::default());
-    crt.draw(&target.create_view(&Default::default()), &mut encoder, view);
+    draw(&mut crt, format, &mut encoder, &target.create_view(&Default::default()));
     crt.read_back(&target, encoder)
 }

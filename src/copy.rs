@@ -63,7 +63,8 @@ pub const PREMIUM: &str = "premium";
 pub const MOD: &str = if cfg!(target_os = "macos") { "CMD" } else { "CTRL" };
 
 pub fn legend() -> String {
-    format!("SPACE play ↑↓ hop F full {MOD}+L like {MOD}+F find {MOD}+/- zoom ")
+    let visual = if cfg!(feature = "subphase") { "V visuals " } else { "" };
+    format!("SPACE play ↑↓ hop F full {visual}{MOD}+L like {MOD}+F find {MOD}+/- zoom ")
 }
 
 pub const BPM: &str = "BPM";

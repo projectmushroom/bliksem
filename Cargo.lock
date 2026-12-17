@@ -347,6 +347,7 @@ dependencies = [
  "serde",
  "serde_json",
  "souvlaki",
+ "subphase",
  "symphonia",
  "tray-icon",
  "ureq",
@@ -2995,6 +2996,14 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
+name = "subphase"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "wgpu",
+]
 
 [[package]]
 name = "subtle"

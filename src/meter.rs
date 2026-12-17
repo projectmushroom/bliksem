@@ -57,6 +57,24 @@ impl Meter {
         }
     }
 
+    /// Read only previously unseen PCM. Reserve before taking the lock and
+    /// leave all signal analysis outside it. A slow frame skips overwritten data.
+    #[cfg(feature = "subphase")]
+    pub fn fresh(&self, cursor: &mut usize, out: &mut Vec<(f32, f32)>) -> u32 {
+        out.clear();
+        out.reserve(SAMPLES);
+        let m = self.inner.lock().unwrap();
+        let count = m.written.saturating_sub(*cursor).min(SAMPLES);
+        *cursor = m.written;
+        if m.last.is_some_and(|last| last.elapsed().as_secs_f32() < 0.5) {
+            let start = (m.written - count) % SAMPLES;
+            let first = count.min(SAMPLES - start);
+            out.extend_from_slice(&m.samples[start..start + first]);
+            out.extend_from_slice(&m.samples[..count - first]);
+        }
+        m.rate
+    }
+
     /// Fake kick-and-floor audio for renders with no stream. `t` is seconds.
     pub fn push_demo(&self, t: f32) {
         let v = 0.08 + 0.55 * (1.0 - (t / 0.46).rem_euclid(1.0)).powi(3);
