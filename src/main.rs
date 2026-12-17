@@ -369,6 +369,14 @@ impl Player {
         self.app.update_failed = true;
     }
 
+    fn push_demo_block(&self, tick: u64) {
+        #[cfg(feature = "subphase")]
+        if self.live.as_ref().is_some_and(|live| live.visual.is_some()) {
+            return visual::push_demo(&self.app.radio.meter, tick);
+        }
+        self.app.radio.meter.push_demo(tick as f32 * 0.05);
+    }
+
     /// Smooth while anything moves, near idle when nothing does.
     fn frame_gap(&self) -> Duration {
         if self.live.is_none() {
@@ -461,6 +469,9 @@ impl ApplicationHandler for Player {
                             live.window.set_cursor_visible(true);
                             live.window.request_redraw();
                         }
+                        return;
+                    }
+                    if live.visual.is_some() && event.repeat && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m")) {
                         return;
                     }
                     if live.visual.as_mut().is_some_and(|v| v.key(key)) {
@@ -589,7 +600,7 @@ impl ApplicationHandler for Player {
                 // Each demo block contains 50 ms, even when drawing at 60 Hz.
                 let tick = self.start.elapsed().as_millis() as u64 / 50;
                 if tick >= self.demo_tick {
-                    self.app.radio.meter.push_demo(tick as f32 * 0.05);
+                    self.push_demo_block(tick);
                     self.demo_tick = tick + 1;
                 }
             }
@@ -711,7 +722,16 @@ fn main() {
         if flag("--subphase") {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
             let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
-            let pixels = pollster::block_on(visual::snapshot(w, h, num("--t", 1.0), scene)).expect("no gpu adapter");
+            let mode = match arg("--color-mode").as_deref() {
+                None | Some("bleed") => subphase::ColorMode::Bleed,
+                Some("phosphor") => subphase::ColorMode::Phosphor,
+                Some("unleashed") => subphase::ColorMode::Unleashed,
+                _ => {
+                    eprintln!("--color-mode expects bleed, phosphor or unleashed");
+                    std::process::exit(2);
+                }
+            };
+            let pixels = pollster::block_on(visual::snapshot(w, h, num("--t", 1.0), scene, mode)).expect("no gpu adapter");
             image::RgbaImage::from_raw(w, h, pixels).unwrap().save(path).expect("write png");
             return;
         }

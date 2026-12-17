@@ -77,7 +77,7 @@ impl Renderer {
             }),
             uniforms: device.create_buffer(&BufferDescriptor {
                 label: Some("Subphase frame"),
-                size: 80,
+                size: 96,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -184,6 +184,12 @@ impl Renderer {
                 (f.dt * 60.).clamp(0.15, 4.),
             ],
             [w, h, self.srgb as u8 as f32, hud.is_some() as u8 as f32],
+            [
+                f.color_amount(),
+                f.drop_age,
+                (f.mode == crate::ColorMode::Bleed) as u8 as f32,
+                0.,
+            ],
         ];
         queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&params));
         let history = self.history.as_mut().unwrap();

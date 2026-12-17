@@ -2,7 +2,7 @@
 //! Subphase consumes a copy of fresh samples on the drawing thread.
 use crate::{crt::Crt, meter::Meter};
 use std::time::{Duration, Instant};
-use subphase::{Renderer, Show};
+use subphase::{ColorMode, Renderer, Show};
 use winit::keyboard::{Key, NamedKey};
 
 pub struct Visual {
@@ -59,24 +59,53 @@ impl Visual {
         self.show
             .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
         let frame = self.show.advance(dt);
-        let status = (now < self.hud_until).then(|| self.show.status("SUBPHASE"));
+        let status = (now < self.hud_until).then(|| self.show.status("BLIKSEM"));
         let hud = status
             .as_deref()
-            .map(|text| [text, "V BACK  1-5 SCENE  A AUTO  C COLOR  I DRIVE  R MIX"]);
+            .map(|text| [text, "M MODE  V BACK  1-5 SCENE  A AUTO  C RGB  I DRIVE"]);
         self.gpu.draw(&crt.queue, encoder, target, size, frame, hud);
     }
 }
 
-/// Feed BLIKSEM's own synthetic kick and bass through the same meter used
-/// during playback. No window, live stream, listen key or audio device.
-pub async fn snapshot(width: u32, height: u32, t: f32, scene: usize) -> Option<Vec<u8>> {
+/// A 50 ms block for the silent visual demo. The simulated breakdown and
+/// bass return pass through the same meter and analyzer as a real stream.
+pub fn push_demo(meter: &Meter, tick: u64) {
+    let mut samples = [(0., 0.); 2205];
+    let (mut sum, mut peak) = (0., 0_f32);
+    for (i, pair) in samples.iter_mut().enumerate() {
+        let seconds = tick as f64 / 20. + i as f64 / 44100.;
+        let s = subphase::demo_sample(seconds, 130.);
+        *pair = (s, s);
+        sum += s * s;
+        peak = peak.max(s.abs());
+    }
+    let rms = (sum / samples.len() as f32).sqrt();
+    meter.push(crate::meter::Levels {
+        rms_l: rms,
+        rms_r: rms,
+        peak_l: peak,
+        peak_r: peak,
+    });
+    meter.push_samples(&samples, 44100);
+}
+
+pub async fn snapshot(
+    width: u32,
+    height: u32,
+    t: f32,
+    scene: usize,
+    mode: ColorMode,
+) -> Option<Vec<u8>> {
     let meter = Meter::default();
     let mut show = Show::default();
     show.select(scene);
+    show.set_mode(mode);
+    show.automatic = false;
     let mut cursor = 0;
     let mut samples = Vec::new();
-    for i in (0..120).rev() {
-        meter.push_demo(t - i as f32 * 0.05);
+    let end = (t * 20.).round() as u64;
+    for tick in end.saturating_sub(320)..end {
+        push_demo(&meter, tick);
         let rate = meter.fresh(&mut cursor, &mut samples);
         show.feed(rate, samples.iter().map(|(l, r)| (l + r) * 0.5));
         show.advance(0.05);
@@ -135,7 +164,8 @@ mod tests {
 
     #[test]
     fn subphase_renders_color_through_the_host_gpu() {
-        let Some(pixels) = pollster::block_on(snapshot(384, 240, 1., 0)) else {
+        let Some(pixels) = pollster::block_on(snapshot(384, 240, 1., 0, ColorMode::Unleashed))
+        else {
             return; // No GPU adapter on this runner.
         };
         let blue = pixels
@@ -145,5 +175,62 @@ mod tests {
             .filter(|p| p[2] > 90 && p[2] > p[0])
             .count();
         assert!(blue > 500, "expected blue laser light, got {blue} pixels");
+    }
+
+    fn amber(pixel: &[u8; 4]) -> bool {
+        let [r, g, b, _] = pixel.map(i32::from);
+        (255 * g - 168 * r).abs() <= 255 && (255 * b - 31 * r).abs() <= 255
+    }
+
+    #[test]
+    fn bleed_starts_amber_and_opens_all_the_way_on_a_drop() {
+        let snap = |t, mode| pollster::block_on(snapshot(384, 240, t, 0, mode));
+        let Some(start) = snap(1., ColorMode::Bleed) else {
+            return;
+        };
+        assert!(start.as_chunks::<4>().0.iter().all(amber));
+        let mixed = snap(7.2, ColorMode::Bleed).unwrap();
+        let pixels = mixed.as_chunks::<4>().0;
+        assert!(pixels.iter().filter(|p| p[0] > 100 && amber(p)).count() > 500);
+        assert!(pixels.iter().filter(|p| p[2] > 90 && p[2] > p[0]).count() > 500);
+        assert_eq!(snap(8., ColorMode::Bleed), snap(8., ColorMode::Unleashed));
+    }
+
+    #[test]
+    fn phosphor_tints_trails_and_overlay_after_a_colour_switch() {
+        let result = pollster::block_on(crate::crt::render_offscreen(
+            640,
+            400,
+            |crt, format, encoder, view| {
+                let mut renderer = Renderer::new(&crt.device, format);
+                let mut show = Show::default();
+                show.set_mode(ColorMode::Unleashed);
+                let mut first = crt.device.create_command_encoder(&Default::default());
+                renderer.draw(
+                    &crt.queue,
+                    &mut first,
+                    view,
+                    [640, 400],
+                    show.demo(0.05),
+                    None,
+                );
+                crt.queue.submit(Some(first.finish()));
+                show.key("m");
+                let hud = show.status("BLIKSEM");
+                renderer.draw(
+                    &crt.queue,
+                    encoder,
+                    view,
+                    [640, 400],
+                    show.demo(0.05),
+                    Some([&hud, "M MODE"]),
+                );
+            },
+        ));
+        if let Some(pixels) = result {
+            let pixels = pixels.as_chunks::<4>().0;
+            assert!(pixels.iter().all(amber));
+            assert!(pixels.iter().any(|p| p[0] > 180));
+        }
     }
 }

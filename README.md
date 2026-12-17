@@ -74,12 +74,15 @@ Press **V** with no text field focused to turn the player window into a live vis
 Press **V**, **Esc** or click to return. Space still plays or stops, the up and down arrows hop channels, and **F** switches fullscreen.
 Move the pointer to bring the controls back.
 
+**Bleed** is the default. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
+
 | Key | While visuals are showing |
 |---|---|
 | 1–5 or ← → | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
 | R | Shuffle the scene, geometry and palette |
 | A | Switch between automatic cuts and holding this scene |
 | I | Cycle Drift, Drive and Peak |
+| M | Cycle Bleed, Unleashed and Phosphor |
 | C | Cycle palettes |
 | [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
 
@@ -89,8 +92,8 @@ It follows what the player plays, including rewind. It opens no microphone, syst
 The host owns the surface and event loop. The GPU resources live only while visuals are open.
 The separate Subphase desktop app handles system audio for other players.
 
-Run `cargo run --release -- --demo --subphase` for the silent demo. To check a scene without a window, use
-`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1`.
+Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
+`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
 To try this build alongside the Omarchy install, copy the release binary to `~/.local/bin/bliksem-subphase`.
 For live playback quit any running BLIKSEM first. A second launch normally forwards to the running player.
 

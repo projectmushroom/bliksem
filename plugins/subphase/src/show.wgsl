@@ -4,6 +4,7 @@ struct Params {
     audio: vec4f,
     mixData: vec4f,
     display: vec4f,
+    look: vec4f, // colour amount, seconds since drop, Bleed enabled, reserved
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var memoryTex: texture_2d<f32>;
@@ -16,14 +17,78 @@ fn fullscreen(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
     return vec4f(p*2.-1.,0.,1.);
 }
 
+// Same phosphor and barrel coefficient as BLIKSEM's CRT. Colour is applied
+// after feedback, so even a hot switch back to Phosphor has no RGB residue.
+const amber = vec3f(1., 168./255., 31./255.);
+fn sampleScene(uv:vec2f) -> vec3f {
+    return textureSampleLevel(memoryTex, filtering, uv, 0.).rgb;
+}
+
+fn brightness(c:vec3f) -> f32 {
+    // Preserve saturated blue and red lines on the single-colour tube.
+    return dot(c,vec3f(.20,.24,.12)) + .44*max(c.r,max(c.g,c.b));
+}
+
+fn tube(uv:vec2f, y:f32, amount:f32) -> vec3f {
+    let p = uv*2.-1.;
+    let radius = length(p);
+    let curvature = 1.-smoothstep(.38,1.,amount);
+    let glass = p*(1.+.045*curvature*dot(p,p));
+    let border = 1.-smoothstep(.995,1.,max(abs(glass.x),abs(glass.y)));
+    let q = glass*.5+.5;
+    let light = sampleScene(q);
+    let value = brightness(light);
+    let texel = 1.7 / params.size.xy;
+    let dx = vec2f(texel.x,0.);
+    let dy = vec2f(0.,texel.y);
+    let halo = brightness(sampleScene(q-dx)+sampleScene(q+dx)+sampleScene(q-dy)+sampleScene(q+dy))*.25;
+    let scanPitch = max(3.,round(params.display.y/330.));
+    let lines = .83+.17*cos(6.2831853*y/scanPitch);
+    let vignette = max(0.,1.-.22*pow(dot(glass,glass),2.));
+    let glow = (.013 + 1.25*value + .54*halo)*lines*vignette;
+    let mono = amber * min(1.,glow);
+    if amount <= .001 { return mono*border; }
+
+    // Bright filaments conduct colour first. The uneven front advances
+    // across the glass with the music and retreats during the breakdown.
+    let time = params.clock.x;
+    let flow = noise(glass*3.6+vec2f(time*.31,-time*.24));
+    let threshold = .14 + .29*radius + .18*flow + .15*(1.-sqrt(value));
+    let opening = smoothstep(threshold-.12,threshold+.085,amount);
+    let split = 4.*opening*(1.-opening);
+    let shift = (1.5+params.audio.w*3.)*split*texel;
+    let fringe = vec3f(sampleScene(q+shift).r,light.g,sampleScene(q-shift).b);
+    let rgb = fringe*(1.+.24*split);
+    return mix(mono,rgb,opening)*border;
+}
+
 @fragment
 fn present(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     let uv=pos.xy/params.display.xy;
-    var color=textureSampleLevel(memoryTex,filtering,uv,0.).rgb;
-    let scale=clamp(params.display.x/740.,0.55,3.);
-    let xy=vec2f(pos.x-params.display.x*0.5,pos.y-params.display.y)/scale;
-    let panel=textureSampleLevel(hud,filtering,xy/vec2f(640.,64.)+vec2f(.5,1.),0.);
-    color=mix(color,panel.rgb,panel.a*params.display.w);
+    let age=params.look.y;
+    var amount=params.look.x;
+    var coord=uv;
+    if params.look.z>0. && age<.48 {
+        // A returning kick pushes a single wave of colour out of the tube.
+        let ray=uv-.5;
+        let radius=length(ray*params.display.xy)/length(params.display.xy);
+        let front=age*1.8-radius;
+        amount*=.46+.54*smoothstep(-.12,.04,front);
+        coord-=ray*.052*exp(-220.*front*front);
+    }
+    var color:vec3f;
+    if amount >= .999 {
+        color=sampleScene(coord);
+    } else {
+        color=tube(coord,pos.y,amount);
+    }
+    if params.display.w>0. {
+        let scale=clamp(params.display.x/740.,0.55,3.);
+        let xy=vec2f(pos.x-params.display.x*0.5,pos.y-params.display.y)/scale;
+        let panel=textureSampleLevel(hud,filtering,xy/vec2f(640.,64.)+vec2f(.5,1.),0.);
+        let ink=mix(amber*panel.g,panel.rgb,smoothstep(.36,.95,params.look.x));
+        color=mix(color,ink,panel.a);
+    }
     if(params.display.z>0.) {
         color=select(color/12.92,pow((color+0.055)/1.055,vec3f(2.4)),color>vec3f(0.04045));
     }
@@ -262,7 +327,8 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     var echo=turn((select(.0035*sin(.45*t),0.,scene==0))*dt)*(uv-.5);
     echo*=1.-(.002+.006*kick+.009*clockData.w)*dt;
     let last=textureSampleLevel(memoryTex,filtering,echo+.5,0.).rgb;
-    let keep=pow(.8+.062*drive,dt)*mixData.z;
+    // Amber phosphor decays more slowly than the full-colour scene.
+    let keep=pow(mix(.93+.012*drive,.8+.062*drive,params.look.x),dt)*mixData.z;
     color=max(color,last*keep-.004);
     color+=vec3f(.024*(hash(pos.xy+fract(t)*107.)-.5));
     return vec4f(color,1.);
