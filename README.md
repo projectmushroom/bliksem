@@ -46,6 +46,7 @@ likes and habits. To build it yourself: `packaging/mac/build.sh`.
 | | |
 |---|---|
 | `Space` | play or stop |
+| `N` | switch between the terminal and Night Drive |
 | `↑` `↓` | hop channels |
 | `F`, `F11` | fullscreen, `Esc` to leave |
 | `Cmd`/`Ctrl` `+` `-` `0` | zoom |
@@ -66,6 +67,21 @@ on the player's status bar to make it a window, a window on a workspace of its o
 
 **From anywhere:** `bliksem toggle`, `next`, `prev`, `like`, `show`, `window`, `status`, `update`, `quit`. It also
 speaks MPRIS, so media keys and Omarchy's media widget just work.
+
+## Night Drive
+
+![Night Drive with an exit for a liked track on Underground Techno](docs/night-drive.png)
+
+Press `N` or click `[ N NIGHT DRIVE ]` above Now Playing. Each channel has its own skyline.
+The road follows the estimated BPM and the lights pulse with the music. Click `[ FREEZE ]` to hold
+the scenery while the music and spectrum keep going.
+
+Use `←` and `→` to read what's playing on other channels. Browsing uses DI's on-air data and leaves
+your stream and rewind buffer alone. Press `Enter` or click the sign to take the exit. Changing
+channels clears rewind as usual. The up and down keys still switch channels immediately.
+
+Press `N` to return to the terminal. Try it without a listen key with `cargo run --release -- --demo --night-drive`.
+The demo uses fictional tracks and simulated meters. It's silent.
 
 ## Listening controls
 
@@ -112,6 +128,7 @@ On Mac the executable inside the app is `/Applications/BLIKSEM.app/Contents/MacO
 ```
 cargo test                         # fake DI server, silent output: no key, no sound, no window
 cargo run -- --demo                # the window with fake data, never connects
+cargo run -- --snap drive.png --night-drive --t 1.65 --scale 1  # render Night Drive
 cargo run -- --snap out.png        # render the real screen and shader to a PNG with no window
 cargo run -- --snap logo.png --boot 2 --size 560x440   # the boot bolt, as at the top of this page
 cargo run -- --text                # the screen as plain text
