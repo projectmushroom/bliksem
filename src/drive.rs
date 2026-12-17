@@ -13,6 +13,8 @@ pub struct Drive {
     pub frozen: bool,
     #[cfg(feature = "subphase")]
     pub classic: bool,
+    #[cfg(feature = "subphase")]
+    pub potato: bool,
     /// Set only when the renderer supplies a live sky texture.
     pub live_sky: bool,
     /// An explicit Night Drive choice never changes the full-window show.
@@ -199,6 +201,7 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
             if mode != subphase::ColorMode::Phosphor && g.cols >= 73 {
                 g.put(51, 0, "C RGB", AMBER);
             }
+            if g.cols >= 94 { g.put(58, 0, if app.drive.potato { "P POTATO" } else { "P HI RES" }, AMBER); }
         }
         if g.cols >= 88 {
             button(g, hits, g.cols - back.len() - 14, 0, "[V VISUAL]", BRIGHT, None, Action::Visual(crate::visual::Source::Radio));

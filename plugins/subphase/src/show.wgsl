@@ -4,7 +4,9 @@ struct Params {
     audio: vec4f,
     mixData: vec4f,
     display: vec4f,
-    look: vec4f, // colour amount, seconds since drop, Bleed enabled, reserved
+    look: vec4f, // colour amount, seconds since drop, Bleed enabled, potato
+    groove: vec4f, // laser aim, gated highs, beat phase, opening
+    rig: vec4f, // span, twist, density, speed
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var memoryTex: texture_2d<f32>;
@@ -38,6 +40,12 @@ fn tube(uv:vec2f, y:f32, amount:f32) -> vec3f {
     let q = glass*.5+.5;
     let light = sampleScene(q);
     let value = brightness(light);
+    if params.look.w > .5 {
+        // One bilinear read per output pixel. Keep the amber glass and
+        // scanlines at display resolution, with no extra taps for bloom.
+        let mono = amber*min(1.,(.013+1.8*value)*(.86+.14*cos(y*2.094))*(1.-.22*dot(glass,glass)));
+        return mix(mono,light,smoothstep(.13,.77,amount))*border;
+    }
     let texel = 1.7 / params.size.xy;
     let dx = vec2f(texel.x,0.);
     let dy = vec2f(0.,texel.y);
@@ -54,7 +62,7 @@ fn tube(uv:vec2f, y:f32, amount:f32) -> vec3f {
     let time = params.clock.x;
     let flow = noise(glass*3.6+vec2f(time*.31,-time*.24));
     let threshold = .14 + .29*radius + .18*flow + .15*(1.-sqrt(value));
-    let opening = smoothstep(threshold-.12,threshold+.085,amount);
+    let opening = smoothstep(threshold-.068,threshold+.085,amount);
     let split = 4.*opening*(1.-opening);
     let shift = (1.5+params.audio.w*3.)*split*texel;
     let fringe = vec3f(sampleScene(q+shift).r,light.g,sampleScene(q-shift).b);
@@ -105,6 +113,11 @@ var<private> body:f32;
 var<private> air:f32;
 var<private> drop:f32;
 var<private> drive:f32;
+var<private> aim:f32;
+var<private> hats:f32;
+var<private> pulse:f32;
+var<private> opening:f32;
+var<private> lite:bool;
 var<private> A:vec3f;
 var<private> B:vec3f;
 var<private> C:vec3f;
@@ -125,7 +138,7 @@ fn noise(p: vec2f) -> f32 {
 fn mist(inputPos: vec2f) -> f32 {
     var p=inputPos;
     var r=0.; var a=.53;
-    for(var i=0;i<5;i++) {
+    for(var i=0;i<select(5,2,lite);i++) {
         r+=a*noise(p);
         p=mat2x2f(1.6,1.21,-1.21,1.6)*p+5.;
         a*=.51;
@@ -176,18 +189,18 @@ fn warehouse(uv: vec2f) -> vec3f {
     var r=length(q); var a=atan2(q.y,q.x);
     let fog=mist(p*3.8+vec2f(.2*t,-.13*t)+.6*noise(p*3.-t*.1));
     var c=(B*.33+A*.047)*fog*fog*glow(r,.79);
-    let swing=.34*sin(m*.74+seed)+.17*cos(t*.48);
+    let swing=.20*sin(m*.74+seed)+.12*cos(t*.48)+.38*aim;
     let side=vec2f(abs(p.x),p.y);
-    let lens=vec2f(1.04,.067);
+    let lens=vec2f(.72+.64*params.rig.x,.04+.11*params.rig.y);
     var beams=fan(vec2f(lens.x-side.x,side.y-lens.y),.58+swing,
-                   .48+.23*bass,10.+floor(3.*sin(seed)),A,seed);
-    beams+=fan(side-vec2f(.31,.038),.76+.29*sin(t*.64+seed+1.),
+                   .36+.12*opening+.23*bass+.15*drop,6.+floor(8.*params.rig.z+2.*sin(seed)),A,seed);
+    beams+=fan(side-vec2f(.31,.038),.76+.22*sin(t*.64+seed+1.)-.32*aim,
                .51+.18*kick,8.,B*1.45,2.);
     beams+=fan(vec2f(1.49-side.x,side.y-.022),.29-.125*cos(m),
-               .13+.09*body,4.,C,.4)*.6;
-    c+=beams*(.09+1.75*fog*fog)*(.63+.8*body+.5*drop);
+               .13+.09*body,4.,C,.4)*(.15+.45*air+1.*hats);
+    c+=beams*(.09+1.75*fog*fog)*(.12+.53*opening+.92*body+.5*drop);
     // Eclipse interrupts the beams. Broken arcs rotate independently.
-    let rad=.288+.028*kick+.014*bass;
+    let rad=.23+.095*params.rig.z+.028*kick+.014*bass;
     let rim=r-rad;
     c*=smoothstep(-.004,.005,rim);
     c+=mix(B,C,.5+.5*sin(a*2.+t))*glow(rim,.065)*.32;
@@ -198,6 +211,11 @@ fn warehouse(uv: vec2f) -> vec3f {
         c+=mix(A,C,remainder(j,2.))*line(rim-j*.016-.002*j*j,.0013)
            *smoothstep(.21,.32,sin(s))*(.41+.35*air);
     }
+    // Each kick launches a segmented wave from the occluding disc.
+    let wave = rim-.54*pulse;
+    let slices = smoothstep(-.3,.1,cos((6.+floor(params.rig.y*17.))*a+aim*7.));
+    c+=mix(A,C,hats)*line(wave,.0025+.002*hats)*slices
+       *opening*(1.-pulse)*(.22+.44*bass+.55*drop);
     let cells=abs(fract(p.x*31.)-.5);
     c+=A*glow(p.y-.014,.002)*smoothstep(.37,.39,cells)*(.4+air);
     c+=C*glow(p.y,.019)*glow(p.x,.44)*.38;
@@ -210,20 +228,21 @@ fn warehouse(uv: vec2f) -> vec3f {
 fn passage(p: vec2f) -> vec3f {
     var c=vec3f(0);
     let path=m*1.38;
-    for(var i=0;i<17;i++) {
+    for(var i=0;i<select(17,9,lite);i++) {
         let z=f32(i)+1.-fract(path);
         let gateId=floor(path)+f32(i);
-        var q=p*z+vec2f(sin(z*.39+t*.39),cos(z*.37+t*.29))*z*.19;
-        q=turn(.126*gateId+.24*sin(gateId*.37+seed)+.24*sin(t*.3))*q;
+        var q=p*z+vec2f(sin(z*.39+t*.39),cos(z*.37+t*.29))*z*(.09+.23*params.rig.x);
+        q=turn(.26*aim+(.36*params.rig.y-.18)*gateId+.24*sin(gateId*.37+seed)+.24*sin(t*.3))*q;
         let angle=atan2(q.y,q.x);
         let count=4.+2.*floor(remainder(seed,3.));
         let theta=fold(angle,count);
         let edge=length(q)*cos(theta);
         let d=(edge-1.27-.16*kick)/max(z,.1);
-        let strips=sin(38.*theta+gateId*.2);
+        let strips=sin((16.+48.*params.rig.z)*theta+gateId*.2);
         var hue=mix(A,B,.5+.5*cos(gateId*.45+seed));
         if(remainder(gateId,4.)<1.) { hue=C; }
-        let fade=smoothstep(0.,1.,z)*exp(-.14*z);
+        let chase=glow(z-(1.-pulse)*9.,1.2);
+        let fade=smoothstep(0.,1.,z)*exp(-.14*z)*(.64+.36*opening+chase*(.9+hats)*opening);
         c+=fade*hue*(line(d,.0015+.003/(z+.1))*(.85+.6*bass)
           +line(d-.055/z,.00095)*smoothstep(-.2,.1,strips)
           +.25*glow(d,.093)*(.45+.5*air));
@@ -234,24 +253,25 @@ fn passage(p: vec2f) -> vec3f {
 
 fn bloom(inputPos: vec2f) -> vec3f {
     var p=inputPos;
-    p=turn(.13*m)*p;
+    p=turn(.13*m+.19*aim)*p;
     var r=length(p); let phi=atan2(p.y,p.x);
     var a=fold(phi,6.+2.*floor(remainder(seed,4.)));
     var q=vec2f(cos(a),sin(a))*r*(1.46-.13*kick);
     var c=vec3f(0);
     var scale=1.;
-    for(var i=0;i<7;i++) {
+    for(var i=0;i<select(7,5,lite);i++) {
         let j=f32(i);
         q=abs(q);
-        q-=vec2f(.42+.15*cos(t*.43+seed),.19+.105*sin(.32*m));
-        q=turn(.97+.34*sin(.37*t+j*.2)+.07*bass)*q;
-        q*=1.39;
-        scale*=1.39;
-        let d=length(q)-.25-.07*sin(j+m*.86);
+        q-=vec2f(.42+.15*cos(t*.43+seed)+.075*aim,.14+.05*opening+.105*sin(.32*m));
+        q=turn(.77+.4*params.rig.y+.34*sin(.37*t+j*.2)+.07*bass)*q;
+        let zoom=1.28+.23*params.rig.x;
+        q*=zoom;
+        scale*=zoom;
+        let d=length(q)-(.16+.18*params.rig.z)-.07*sin(j+m*.86);
         var hue=mix(B,A,.5+.5*sin(1.2*j+t*.42+seed));
         if(i==2 || i==5) { hue=C; }
         c+=hue*(line(d,.003*scale)*.51+.1*glow(d,.13))*(.62+body*.7);
-        c+=hue*.21*glow(q.x,.009*scale)*glow(q.y,.18)*(.6+air);
+        c+=hue*(.16+.42*hats)*glow(q.x,.009*scale)*glow(q.y,.18)*(.6+air);
     }
     return c*glow(r,.91);
 }
@@ -261,16 +281,18 @@ fn silk(inputPos: vec2f) -> vec3f {
     var c=vec3f(0);
     p=turn(.21*sin(t*.19+seed))*p;
     let x=p.x;
-    for(var i=0;i<42;i++) {
-        let z=f32(i)/41.;
-        let w=x*2.35+z*4.+m*.52;
+    let strands=select(42,14,lite);
+    let crest=opening*glow(abs(x)-pulse*1.8,.21);
+    for(var i=0;i<strands;i++) {
+        let z=f32(i)/f32(strands-1);
+        let w=x*(1.6+1.6*params.rig.x)+z*(2.+4.*params.rig.y)+m*.52;
         var y=.28*sin(w)+.22*cos(w*1.51-z*7.+t*.51)
-            +.133*sin(x*4.-t*.39+z*7.)+.51*(z-.5);
+            +.133*sin(x*4.-t*.39+z*7.)+(.51+.35*aim+.39*crest)*(z-.5);
         y+=.08*(.3+bass)*sin(x*7.+z*4.+m*2.)+.04*air*sin(z*12.+x*17.+t);
         let d=p.y-y*(1.+.29*kick);
         var hue=mix(mix(A,B,smoothstep(.12,.55,z)),C,smoothstep(.52,.95,z));
         c+=hue*(line(d,.0013)*(.25+.18*body)+.017*glow(d,.073))
-            *(.75+.25*cos(z*49.+m*2.));
+            *(.75+.25*cos(z*(25.+48.*params.rig.z)+m*2.)+crest*(.6+hats))*select(1.,1.7,lite);
     }
     return c*(.6+.6*glow(x,1.));
 }
@@ -279,18 +301,18 @@ fn reactor(p: vec2f) -> vec3f {
     var r=max(length(p),.0001);
     var a=atan2(p.y,p.x);
     var c=vec3f(0.);
-    for(var i=0;i<9;i++) {
+    for(var i=0;i<select(9,6,lite);i++) {
         let j=f32(i);
-        let radius=.16+.112*j+.026*bass*sin(3.*a+t+j);
-        var f=fold(a+(remainder(j,2.)-.5)*m/(j*.37+1.)+seed+j,3.+remainder(j,4.));
+        let radius=.16+select(.112,.166,lite)*j+(.012+.052*params.rig.x)*bass*sin((2.+floor(5.*params.rig.z))*a+t+j);
+        var f=fold(a+.44*aim+(remainder(j,2.)-.5)*m/(j*(.14+.52*params.rig.y)+1.)+seed+j,3.+remainder(j,4.));
         let u=f*(9.+j*2.);
         let d=r-radius;
         let bits=step(.48,hash(vec2f(floor(u*5.),j)));
         let seg=smoothstep(.07,.1,f)*(1.-smoothstep(.8,.88,f*(3.+remainder(j,4.))/3.14));
         var hue=mix(B,A,.5+.5*cos(j+seed));
         if(i==1||i==6) { hue=C; }
-        c+=hue*seg*(line(d,.0026)*.75+line(d+.033,.0015)
-           +glow(d+.015,.012)*bits*(.28+.55*air)
+        c+=hue*seg*(.55+.45*opening+1.3*opening*glow(radius-pulse,.08))*(line(d,.0026)*.75+line(d+.033,.0015)
+           +glow(d+.015,.012)*bits*(.28+.91*hats)
            +glow(d-.03,.003)*step(.35,fract(u))*kick);
     }
     c+=A*line(r-.083-.06*kick,.004)+C*glow(r,.09)*(.28+drop);
@@ -306,10 +328,15 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     let mixData=params.mixData;
     let uv=pos.xy/res;
     var p=(uv-.5)*2.*vec2f(res.x/res.y,-1.);
-    t=clockData.x; m=clockData.y; seed=clockData.z;
+    t=clockData.x; m=clockData.y*(.66+.72*params.rig.w); seed=clockData.z;
     drive=mixData.y;
     bass=sound.x; body=sound.y; air=sound.z;
     kick=sound.w*(.44+.56*drive); drop=mixData.x;
+    lite=params.look.w>.5;
+    aim=params.groove.x*(.55+.45*drive);
+    hats=params.groove.y;
+    pulse=params.groove.z;
+    opening=params.groove.w;
     pigments();
     var color:vec3f;
     if(scene==0) { color=warehouse(p); }
@@ -317,9 +344,12 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     else if(scene==2) { color=bloom(p); }
     else if(scene==3) { color=silk(p); }
     else { color=reactor(p); }
-    let dust=p*vec2f(110.,85.)+vec2f(t*.6,t*1.7);
-    let spark=hash(floor(dust));
-    color+=mix(A,C,spark)*smoothstep(.97,1.,spark)*glow(length(fract(dust)-.5),.072)*(.25+air);
+    if !lite {
+        let dust=p*vec2f(110.,85.)+vec2f(t*.6,t*1.7);
+        let spark=hash(floor(dust));
+        color+=mix(A,C,spark)*smoothstep(.97,1.,spark)*glow(length(fract(dust)-.5),.072)*(.25+air);
+    }
+    color*=.84+.16*opening;
     color*=1.-.57*smoothstep(.36,1.39,length((uv-.5)*2.));
     color=1.-exp(-color*(.82+.51*drive));
     color=pow(max(color,vec3f(0)),vec3f(.83));
@@ -330,6 +360,6 @@ fn scene_fs(@builtin(position) pos:vec4f) -> @location(0) vec4f {
     // Amber phosphor decays more slowly than the full-colour scene.
     let keep=pow(mix(.93+.012*drive,.8+.062*drive,params.look.x),dt)*mixData.z;
     color=max(color,last*keep-.004);
-    color+=vec3f(.024*(hash(pos.xy+fract(t)*107.)-.5));
+    if !lite { color+=vec3f(.024*(hash(pos.xy+fract(t)*107.)-.5)); }
     return vec4f(color,1.);
 }

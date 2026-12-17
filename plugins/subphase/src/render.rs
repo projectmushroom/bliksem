@@ -77,7 +77,7 @@ impl Renderer {
             }),
             uniforms: device.create_buffer(&BufferDescriptor {
                 label: Some("Subphase frame"),
-                size: 96,
+                size: 128,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -145,7 +145,8 @@ impl Renderer {
             return;
         }
         let (w, h) = (width as f32, height as f32);
-        let scale = (1920. / w).min(1200. / h).min(1.);
+        let limit = if f.potato { 480. } else { 1920. };
+        let scale = (limit / w).min(limit * 0.625 / h).min(1.);
         let size = [w, h].map(|v| (v * scale).round().max(1.) as u32);
         let reset = self.history.as_ref().is_none_or(|old| old.size != size);
         if reset {
@@ -188,8 +189,10 @@ impl Renderer {
                 f.color_amount(),
                 f.drop_age,
                 (f.mode == crate::ColorMode::Bleed) as u8 as f32,
-                0.,
+                f.potato as u8 as f32,
             ],
+            f.groove,
+            f.rig,
         ];
         queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&params));
         let history = self.history.as_mut().unwrap();

@@ -9,6 +9,10 @@ pub struct Audio {
     pub kick: f32,
     pub drop: f32,
     pub beats: u64,
+    /// Zero-based kick within the current run, reset on a bass return.
+    pub phrase_beat: u64,
+    /// Elapsed beats since the last kick. Exceeds one in a breakdown.
+    pub phase: f32,
     pub bpm: u16,
     pub live: bool,
 }
@@ -27,6 +31,7 @@ pub(crate) struct Analysis {
     onset: f32,
     quiet: u64,
     since: u64,
+    period: f32,
     active: u64,
     blocks: u64,
     envelope: VecDeque<f32>,
@@ -49,6 +54,7 @@ impl Default for Analysis {
             onset: 0.,
             quiet: 1000,
             since: 1000,
+            period: 45.,
             active: 0,
             blocks: 0,
             envelope: VecDeque::with_capacity(800),
@@ -149,13 +155,27 @@ impl Analysis {
             30
         };
         if self.since >= gate && level[0] > 0.34 && low > self.floor * 1.29 && flux > 0.055 {
-            if self.since > 150 && self.active > 120 {
+            let returning = self.since > 150;
+            if returning && self.active > 120 {
                 a.drop = 1.;
+            }
+            if returning || a.beats == 0 {
+                a.phrase_beat = 0;
+            } else {
+                a.phrase_beat += 1;
+            }
+            // Latch one period on the attack. Never jump steps when the
+            // longer tempo estimate changes halfway through a beat.
+            if a.bpm > 0 {
+                self.period = 6000. / a.bpm as f32;
+            } else if (30..=60).contains(&self.since) {
+                self.period = self.since as f32;
             }
             self.since = 0;
             a.kick = 1.;
             a.beats += 1;
         }
+        a.phase = self.since as f32 / self.period;
         self.floor += 0.064 * (low - self.floor);
         self.previous += 0.42 * (low - self.previous);
         if self.history.len() == 41 {

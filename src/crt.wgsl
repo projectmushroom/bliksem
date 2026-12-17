@@ -7,6 +7,7 @@ struct U {
     zoom: f32,
     srgb: f32,      // 1 when the surface applies its own gamma
     sky: f32,       // 0 no sky, 1 phosphor, 2 colour enabled
+    potato: f32,
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -56,10 +57,13 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let p = (uv + 1.0) * 0.5 * u.size;
 
     let r = 2.0 * u.zoom;
-    var glow = screen(p + vec2f(r, 0.0)) + screen(p + vec2f(-r, 0.0)) + screen(p + vec2f(0.0, r)) + screen(p + vec2f(0.0, -r))
-        + screen(p + vec2f(r, r)) + screen(p + vec2f(-r, r)) + screen(p + vec2f(r, -r)) + screen(p + vec2f(-r, -r));
-    glow += (screen(p + vec2f(2.0 * r, 0.0)) + screen(p + vec2f(-2.0 * r, 0.0)) + screen(p + vec2f(0.0, 2.0 * r)) + screen(p + vec2f(0.0, -2.0 * r))) * 0.5;
-
+    var glow = screen(p + vec2f(r, 0.0)) + screen(p + vec2f(-r, 0.0)) + screen(p + vec2f(0.0, r)) + screen(p + vec2f(0.0, -r));
+    if u.potato > .5 {
+        glow *= 2.5;
+    } else {
+        glow += screen(p + vec2f(r, r)) + screen(p + vec2f(-r, r)) + screen(p + vec2f(r, -r)) + screen(p + vec2f(-r, -r));
+        glow += (screen(p + vec2f(2.0 * r, 0.0)) + screen(p + vec2f(-2.0 * r, 0.0)) + screen(p + vec2f(0.0, 2.0 * r)) + screen(p + vec2f(0.0, -2.0 * r))) * 0.5;
+    }
     var col = (screen(p) + glow * 0.07) * GAIN;
     // SwiftUI runs this on the flat layer, one value per device pixel, and bends afterwards. Doing it on the bent
     // position instead draws moire arcs across solid areas. Too fine to resolve means a flat dim on every display.

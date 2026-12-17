@@ -89,6 +89,12 @@ On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://d
 
 On **Linux**, both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeWire’s PulseAudio service. Everything mixed into that output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
 
+### The four-on-the-floor sequence
+
+Every live session starts with a new combination of proportions, speed, beam positions and accents. A 16-step pattern follows four detected kicks. High frequencies light selected sixteenth notes. In Auto, one position and one accent change after four kicks. After sixteen kicks the pattern is rewritten. The beams draw in during a breakdown and the bass return restarts the count. **A** holds the current scene and pattern while the music still drives them. These are estimated bars, so the first kick you catch may be in the middle of the DJ’s phrase.
+
+**P** switches Potato mode on or off in full-window visuals or Night Drive’s live sky. You can also start with `bliksem-subphase --system --potato` or `bliksem-subphase --demo --night-drive --potato`. It limits the scene to 480 × 300, simplifies the layers and glow, and targets 25 fps in the visualizer or 20 fps on the road. Audio analysis still runs in 10 ms windows. A wgpu graphics backend is required.
+
 ### Colour and movement
 
 **Bleed** is the default for full-window visuals. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
@@ -99,6 +105,7 @@ On **Linux**, both system paths use `pactl` and `parec` from libpulse with Pulse
 | R | Shuffle the scene, geometry and palette |
 | A | Switch between automatic cuts and holding this scene |
 | I | Cycle Drift, Drive and Peak |
+| P | Toggle Potato mode |
 | M | Cycle Bleed, Unleashed and Phosphor |
 | C | Cycle palettes |
 | [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
@@ -107,7 +114,7 @@ The default build includes the optional `subphase` Cargo feature. Build with `ca
 The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and output monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
 
 Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
-`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
+`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. Snapshots use a fixed seed for repeatability. Try `--seed 303`, `--seed 808` or `--seed 909` (default) at the same time to compare variations. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
 To try this build alongside the Omarchy install, copy the release binary to `~/.local/bin/bliksem-subphase`.
 For the local launchers, install `dev/bliksem-*.desktop` under `~/.local/share/applications`. **BLIKSEM Visualizer** starts independently. **BLIKSEM Radio + Visuals** shares the existing player lock, so quit an older player with **Ctrl+Q** first. Just closing its window may leave it running.
 

@@ -188,7 +188,7 @@ impl Visual {
         let hud = if self.help {
             Some([
                 "1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE  C RGB",
-                "F FULL  [ ] DELAY  ESC EXIT  ? CLOSE",
+                "F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? CLOSE",
             ])
         } else {
             status.as_deref().map(|text| [text, self.controls()])
@@ -202,6 +202,7 @@ impl Visual {
 pub struct Sky {
     pub show: Show,
     view: wgpu::TextureView,
+    size: [u32; 2],
     rendered_mode: Option<ColorMode>,
     gpu: Renderer,
     last: Option<Instant>,
@@ -209,13 +210,16 @@ pub struct Sky {
     samples: Vec<(f32, f32)>,
 }
 impl Sky {
-    const SIZE: [u32; 2] = [1152, 384];
+    fn size(show: &Show) -> [u32; 2] {
+        if show.frame().potato {
+            [480, 160]
+        } else {
+            [1152, 384]
+        }
+    }
 
-    pub fn new(crt: &Crt, show: Show) -> Self {
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let [width, height] = Self::SIZE;
-        let view = crt
-            .device
+    fn target(crt: &Crt, [width, height]: [u32; 2]) -> wgpu::TextureView {
+        crt.device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Night Drive sky"),
                 size: wgpu::Extent3d {
@@ -226,17 +230,22 @@ impl Sky {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format,
+                format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
-            .create_view(&Default::default());
+            .create_view(&Default::default())
+    }
+
+    pub fn new(crt: &Crt, show: Show) -> Self {
+        let size = Self::size(&show);
         Self {
             show,
-            view,
+            view: Self::target(crt, size),
+            size,
             rendered_mode: None,
-            gpu: Renderer::new(&crt.device, format),
+            gpu: Renderer::new(&crt.device, wgpu::TextureFormat::Rgba8Unorm),
             last: None,
             cursor: 0,
             samples: Vec::new(),
@@ -272,18 +281,24 @@ impl Sky {
         mode: ColorMode,
         frozen: bool,
     ) -> crate::crt::SkyLayer<'_> {
+        if self.size != Self::size(&self.show) {
+            self.size = Self::size(&self.show);
+            self.view = Self::target(crt, self.size);
+            self.rendered_mode = None;
+        }
         if !frozen || self.rendered_mode != Some(mode) {
             // Override only this frame. Expanding to the full show restores
             // its own colour mode, including Bleed on the first visit.
             let mut frame = self.show.frame();
             frame.mode = mode;
             self.gpu
-                .draw(&crt.queue, encoder, &self.view, Self::SIZE, frame, None);
+                .draw(&crt.queue, encoder, &self.view, self.size, frame, None);
             self.rendered_mode = Some(mode);
         }
         crate::crt::SkyLayer {
             texture: &self.view,
             colour: mode != ColorMode::Phosphor,
+            potato: self.show.frame().potato,
         }
     }
 }
@@ -312,7 +327,12 @@ pub fn push_demo(meter: &Meter, tick: u64) {
 
 pub fn demo_at(t: f32, scene: usize, mode: ColorMode) -> Show {
     let meter = Meter::default();
-    let mut show = Show::default();
+    let mut show = Show::seeded(
+        crate::arg("--seed")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(909),
+    );
+    show.set_potato(crate::flag("--potato"));
     show.select(scene);
     show.set_mode(mode);
     show.automatic = false;

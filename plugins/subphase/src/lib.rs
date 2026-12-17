@@ -7,6 +7,7 @@ mod capture;
 pub use capture::Capture;
 mod color;
 mod demo;
+mod groove;
 mod hud;
 mod render;
 pub use audio::Audio;
@@ -27,6 +28,9 @@ pub struct Frame {
     drop_age: f32,
     pub palette: usize,
     pub intensity: usize,
+    pub potato: bool,
+    groove: [f32; 4],
+    rig: [f32; 4],
     time: f64,
     motion: f64,
     seed: f32,
@@ -45,6 +49,13 @@ impl Frame {
     }
 }
 
+fn roll(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+}
+
 pub struct Show {
     bleed: color::Bleed,
     analysis: audio::Analysis,
@@ -52,33 +63,43 @@ pub struct Show {
     pub automatic: bool,
     delay: u16,
     cues: u64,
+    pattern: groove::Pattern,
     random: u64,
     stale: f32,
     demo_clock: f64,
 }
 impl Default for Show {
     fn default() -> Self {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        use std::hash::{BuildHasher, RandomState};
+        Self::seeded(RandomState::new().hash_one(std::time::SystemTime::now()))
+    }
+}
+impl Show {
+    /// A repeatable performance for captures and tests. Live shows start
+    /// with a different seed each time.
+    pub fn seeded(seed: u64) -> Self {
+        let mut random = seed.max(1);
+        // One set of proportions and motion rates ties the whole session
+        // together, even when the sequencer changes the pattern.
+        let rig = [(); 4].map(|_| (roll(&mut random) >> 40) as f32 / 16777216.);
         Self {
+            pattern: groove::Pattern::new(roll(&mut random)),
             analysis: Default::default(),
             bleed: Default::default(),
             frame: Frame {
                 intensity: 1,
+                rig,
+                seed: (roll(&mut random) % 30000) as f32 / 1000.,
                 ..Default::default()
             },
             automatic: true,
             delay: 0,
             cues: 0,
-            random: seed | 1,
+            random,
             stale: 0.,
             demo_clock: 0.,
         }
     }
-}
-impl Show {
     pub fn feed(&mut self, rate: u32, mono: impl IntoIterator<Item = f32>) {
         let mut samples = mono.into_iter().peekable();
         if samples.peek().is_some() {
@@ -89,6 +110,7 @@ impl Show {
     pub fn reset_audio(&mut self) {
         self.analysis = Default::default();
         self.frame.audio = Default::default();
+        self.frame.groove = [0.; 4];
         self.bleed = Default::default();
         self.frame.bleed = 0.;
         self.frame.drop_age = 10.;
@@ -105,6 +127,18 @@ impl Show {
     pub fn set_delay(&mut self, ms: u16) {
         self.delay = ms.min(400) / 10 * 10;
     }
+    pub fn set_potato(&mut self, enabled: bool) {
+        self.frame.potato = enabled;
+    }
+    pub fn frame_interval(&self) -> std::time::Duration {
+        let ms = match (self.frame.potato, self.frame.audio.live) {
+            (true, true) => 40,
+            (true, false) => 80,
+            (false, true) => 16,
+            (false, false) => 33,
+        };
+        std::time::Duration::from_millis(ms)
+    }
     pub fn set_mode(&mut self, mode: ColorMode) {
         self.frame.mode = mode;
     }
@@ -116,17 +150,15 @@ impl Show {
         self.frame.change = 1.;
         self.cues = 0;
     }
-    fn random(&mut self) -> usize {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
-        self.random as usize
+    fn new_pattern(&mut self) {
+        self.frame.seed = (roll(&mut self.random) % 30000) as f32 / 1000.;
+        self.pattern = groove::Pattern::new(roll(&mut self.random));
     }
     pub fn shuffle(&mut self) {
-        self.frame.seed = (self.random() % 30000) as f32 / 1000.;
+        self.new_pattern();
         // Keep monochrome available on C, but don't roll it on an automatic drop.
-        self.frame.palette = self.random() % 4;
-        let next = self.frame.scene + 1 + self.random() % 4;
+        self.frame.palette = roll(&mut self.random) as usize % 4;
+        let next = self.frame.scene + 1 + roll(&mut self.random) as usize % 4;
         self.select(next);
     }
     /// Returns false for unhandled keys, leaving playback controls to the host.
@@ -143,6 +175,7 @@ impl Show {
             "c" => self.frame.palette = (self.frame.palette + 1) % 5,
             "i" => self.set_intensity((self.frame.intensity + 1) % 3),
             "r" => self.shuffle(),
+            "p" => self.set_potato(!self.frame.potato),
             "[" => self.set_delay(self.delay.saturating_sub(20)),
             "]" => self.set_delay(self.delay + 20),
             _ => return false,
@@ -168,14 +201,19 @@ impl Show {
     fn step(&mut self, dt: f32, a: Audio) -> Frame {
         if a.beats > self.frame.audio.beats && self.automatic {
             self.cues += 1;
-            if self.cues >= 64 || (self.cues >= 24 && a.drop > 0.8) {
+            if (self.cues > 64 && a.phrase_beat.is_multiple_of(4))
+                || (self.cues >= 24 && a.phrase_beat == 0 && a.drop > 0.)
+            {
                 self.shuffle();
-            } else if self.cues.is_multiple_of(16) {
-                self.frame.seed += 1.73;
+            } else if a.phrase_beat.is_multiple_of(16) && a.beats > 1 {
+                self.new_pattern();
+            } else if a.phrase_beat > 0 && a.phrase_beat.is_multiple_of(4) {
+                self.pattern.vary(roll(&mut self.random));
             }
         }
         let f = &mut self.frame;
         f.audio = a;
+        f.groove = self.pattern.play(a);
         f.dt = dt.clamp(0., 0.1);
         (f.bleed, f.drop_age) = self.bleed.step(a, f.dt);
         let step = f.dt * [0.47, 1., 1.42][f.intensity];
@@ -200,7 +238,11 @@ impl Show {
             f.mode.name(),
             SCENES[f.scene],
             if self.automatic { "AUTO" } else { "HOLD" },
-            MODES[f.intensity],
+            if f.potato {
+                "POTATO"
+            } else {
+                MODES[f.intensity]
+            },
             tempo,
             self.delay
         )

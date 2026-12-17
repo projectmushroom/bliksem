@@ -5,6 +5,7 @@
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
 //!   bliksem --system                         system playback visualizer, no radio or listen key
+//!   --potato                                 reduce visualizer resolution, layers and redraw rate
 //!   bliksem --demo                           fake data and fake meters, never connects
 //!   bliksem --demo --night-drive             start on the road, also works with --snap, --text and --bench
 //!   bliksem --snap out.png [--size 1224x800] [--scale 2] [--zoom 1] [--t 1.0] [--slots vu,wave]    render the demo with no window
@@ -328,7 +329,7 @@ impl Player {
                 if repeat && c.eq_ignore_ascii_case("b") {return true;}
                 if let Some(sky) = &mut live.sky {
                     let k = c.to_ascii_lowercase();
-                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i") {
+                    if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p") {
                         return true;
                     }
                     // M belongs to the road's own colour control.
@@ -408,6 +409,7 @@ impl Player {
                     show.reset_audio();
                     visual::Sky::new(&live.crt, show)
                 });
+                self.app.drive.potato = sky.show.frame().potato;
                 let frozen = self.app.drive.frozen || !self.app.playing();
                 Some(sky.draw(&self.app.radio.meter, &live.crt, &mut encoder, frozen, self.app.drive.sky_mode()))
             } else {
@@ -492,10 +494,12 @@ impl Player {
             return Duration::from_millis(200);
         }
         #[cfg(feature = "subphase")]
-        if self.live.as_ref().is_some_and(|live| live.visual.is_some()) {
-            return Duration::from_millis(16);
+        if let Some(v) = self.live.as_ref().and_then(|live| live.visual.as_ref()) {
+            return v.show.frame_interval();
         }
         if self.app.drive.active && !self.app.drive.frozen && self.app.playing() {
+            #[cfg(feature = "subphase")]
+            if !self.app.drive.classic && self.app.drive.potato { return Duration::from_millis(50); }
             return Duration::from_millis(33);
         }
         let moving = self.start.elapsed().as_secs_f32() < BOOT_HOLD + BOOT_FADE || self.app.playing() || self.app.status == copy::LOADING || self.app.needle.l > 0.001 || self.app.needle.peak_l > 0.001;
@@ -756,6 +760,7 @@ async fn drive_snapshot(view: crt::View, t: f32, scene: usize, mode: Option<subp
     app.drive.active = true;
     app.drive.live_sky = true;
     app.drive.sky_colour = mode;
+    app.drive.potato = flag("--potato");
     warm_up(&mut app, t);
     let mut pixels = vec![];
     let (w, h) = frame(&mut app, &Font::load(), view.size, None, &mut Hits::default(), &mut pixels, &mut vec![]);
@@ -955,7 +960,11 @@ fn main() {
         boot_fb: vec![],
         standalone,
         #[cfg(feature = "subphase")]
-        last_show: None,
+        last_show: flag("--potato").then(|| {
+            let mut show = subphase::Show::default();
+            show.set_potato(true);
+            show
+        }),
         demo_tick: 0,
         start: Instant::now(),
         frames: 0,

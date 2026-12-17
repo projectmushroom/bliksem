@@ -10,6 +10,8 @@ struct Uniforms {
     zoom: f32,
     srgb: f32,
     sky: f32,
+    potato: f32,
+    padding: [f32; 3],
 }
 
 /// What the shader needs to know about the output.
@@ -34,6 +36,7 @@ pub struct Crt {
 pub struct SkyLayer<'a> {
     pub texture: &'a wgpu::TextureView,
     pub colour: bool,
+    pub potato: bool,
 }
 
 struct Source {
@@ -41,6 +44,7 @@ struct Source {
     bind: wgpu::BindGroup,
     sky: Option<wgpu::TextureView>,
     sky_colour: bool,
+    potato: bool,
     size: (u32, u32),
 }
 
@@ -150,9 +154,10 @@ impl Crt {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky.unwrap_or(&view)) },
                 ],
             });
-            self.source = Some(Source { texture, bind, sky: sky.cloned(), sky_colour: false, size: (width, height) });
+            self.source = Some(Source { texture, bind, sky: sky.cloned(), sky_colour: false, potato: false, size: (width, height) });
         }
         let source = self.source.as_mut().unwrap();
+        source.potato = layer.as_ref().is_some_and(|s| s.potato);
         source.sky_colour = layer.is_some_and(|s| s.colour);
         self.queue.write_texture(
             source.texture.as_image_copy(),
@@ -174,6 +179,8 @@ impl Crt {
                 scale: view.scale,
                 zoom: view.zoom,
                 srgb: if self.srgb { 1.0 } else { 0.0 },
+                potato: source.potato as u8 as f32,
+                padding: [0.; 3],
                 sky: if source.sky_colour { 2.0 } else if source.sky.is_some() { 1.0 } else { 0.0 },
             }),
         );
