@@ -3,7 +3,9 @@
 </p>
 
 <p align="center"><b>DI.fm techno radio on an amber CRT. A full-screen visualizer for whatever you play.</b><br>
-One app for Mac and Omarchy Linux, in Rust.</p>
+One app for Mac and Linux, in Rust.</p>
+
+<p align="center"><a href="https://github.com/projectmushroom/bliksem/releases/latest">Download BLIKSEM</a> · <a href="#install">Install</a> · <a href="#visualizer-only">Visualize desktop audio</a> · <a href="#updates">Updates</a></p>
 
 ![Oscilloscope and spectrum on Deep Tech](docs/scope-spectrum.jpg)
 
@@ -26,25 +28,35 @@ your key will kick this one. BLIKSEM reconnects once, then tells you, rather tha
 
 ## Install
 
-The published **v0.6.0** packages predate Subphase, Night Drive and the new update controls.
-To try them from this checkout, use the Linux or Mac source instructions below.
-In the examples below, replace `bliksem` with the player command for your installation.
+**New in [0.7.0](https://github.com/projectmushroom/bliksem/releases/tag/v0.7.0)** — Subphase reacts to the radio or your desktop audio. Run Flux for a continuous fluid simulation, put the visuals behind the skyline in Night Drive, or switch on Potato mode for a lighter load. Everything starts in amber.
 
-### Linux alongside an existing player
+| Platform | Get BLIKSEM 0.7.0 |
+|---|---|
+| Mac, Apple Silicon and Intel | [Universal DMG](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0.dmg) |
+| Linux, x86_64 and aarch64 | [Player and Omarchy plugin archive](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0-omarchy.tar.gz) |
+| Omarchy bar | [Install the plugin](#omarchy-bar-plugin) |
 
-You’ll need Rust, pkg-config and ALSA development files to build. System audio also needs
-`pactl` and `parec` with PulseAudio or PipeWire’s PulseAudio service. Run these commands from the repo root.
+**Upgrading from 0.6.0?** Quit the old player first. On Mac, replace the app in Applications. On Omarchy,
+run `omarchy plugin update projectmushroom.bliksem`. For a standalone Linux copy, replace the executable.
+Your saved key and library stay in place. From 0.7.0, both platforms can [update directly from GitHub](#updates).
+
+### Mac
+
+Download the DMG and drag BLIKSEM.app into Applications before opening it. The app is ad-hoc signed.
+If macOS blocks it, verify the download came from this project before allowing it in System Settings → Privacy & Security.
+First radio launch imports the old Swift app's key, favourites, likes and habits.
+
+To visualize music already playing on macOS 14.2 or later, run
 
 ```sh
-cargo build --release --locked
-install -Dm755 target/release/bliksem "$HOME/.local/bin/bliksem-subphase"
-~/.local/bin/bliksem-subphase --system --flux
+open -n /Applications/BLIKSEM.app --args --system
 ```
 
-This leaves your Omarchy bar plugin alone. Use `bliksem-subphase` anywhere the examples say `bliksem`.
-For optional app shortcuts, put `~/.local/bin` on your `PATH` and copy `dev/bliksem-*.desktop` into
-`~/.local/share/applications/`. **BLIKSEM Flux** and **BLIKSEM Visualizer** run independently.
-**BLIKSEM Radio + Visuals** shares the radio lock. Quit an older player with **Ctrl+Q** first.
+For terminal commands, use `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem` in place of `bliksem`.
+
+From source, run `packaging/mac/try-visuals.command` with rustup and Xcode Command Line Tools installed.
+Choose **1** for the silent Night Drive demo or **2** for system audio. The script builds
+`target/BLIKSEM.app` for Intel and Apple Silicon. Copy the app into Applications to keep it.
 
 ### Omarchy bar plugin
 
@@ -60,17 +72,34 @@ The [in-app updater](#updates) updates the player. Run `omarchy plugin update pr
 update the entire plugin, including the bar widget and launcher. Remove it with `omarchy plugin remove projectmushroom.bliksem`.
 To install the plugin from this checkout, run `packaging/omarchy/install.sh`.
 
-### Mac
+### Standalone Linux
 
-From source, run `packaging/mac/try-visuals.command` with rustup and Xcode Command Line Tools installed.
-Choose **1** for the silent Night Drive demo or **2** for system audio. The script builds
-`target/BLIKSEM.app` for Intel and Apple Silicon. Copy the app into Applications to keep it.
+The Linux archive includes the player for both architectures. To run it without the bar plugin, use these commands
+from the folder containing the download. This installs a separate copy under your home directory.
 
-For a packaged build, download the DMG from [Releases](https://github.com/projectmushroom/bliksem/releases)
-and drag BLIKSEM.app into Applications before opening it. The app is ad-hoc signed.
-If macOS blocks it, verify the download came from this project before allowing it in System Settings → Privacy & Security.
-First radio launch imports the old Swift app's key, favourites, likes and habits.
-For terminal commands, use `/Applications/BLIKSEM.app/Contents/MacOS/Bliksem` in place of `bliksem`.
+```sh
+mkdir -p "$HOME/.local/bin" &&
+  player=$(mktemp "$HOME/.local/bin/bliksem-subphase.XXXXXXXX") &&
+  tar -xOzf BLIKSEM-0.7.0-omarchy.tar.gz "./bin/$(uname -m)/bliksem" > "$player" &&
+  chmod 755 "$player" &&
+  mv "$player" "$HOME/.local/bin/bliksem-subphase" &&
+  "$HOME/.local/bin/bliksem-subphase" --system --flux
+```
+
+System audio needs `pactl` and `parec` with PulseAudio or PipeWire’s PulseAudio service.
+Use `bliksem-subphase` anywhere the examples say `bliksem`.
+
+To build the same player from source, install Rust, pkg-config and ALSA development files, then run these commands from the repo root.
+
+```sh
+cargo build --release --locked
+install -Dm755 target/release/bliksem "$HOME/.local/bin/bliksem-subphase"
+~/.local/bin/bliksem-subphase --system --flux
+```
+
+For optional app shortcuts, put `~/.local/bin` on your `PATH` and copy `dev/bliksem-*.desktop` into
+`~/.local/share/applications/`. **BLIKSEM Flux** and **BLIKSEM Visualizer** run independently.
+**BLIKSEM Radio + Visuals** shares the radio lock. Quit an older player with **Ctrl+Q** first.
 
 ## Use
 
@@ -129,7 +158,7 @@ Press **O** to cycle outputs, **?** for shortcuts and **Esc** or **Q** to quit.
 
 On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) on the selected device. Allow system audio recording when macOS asks. If the app stays silent, check System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it. Protected playback can be silent. The Mac menu bar also has **Radio visuals** and **System audio visuals**.
 
-On **Linux**, both system paths use the [same audio tools](#linux-alongside-an-existing-player). Everything mixed into the selected output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
+On **Linux**, both system paths use the [same audio tools](#standalone-linux). Everything mixed into the selected output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
 
 ### Flux
 
@@ -290,7 +319,7 @@ the previous version stays beside it in a hidden `.BLIKSEM-backup.*` folder.
 ## Releases
 
 Pull requests and main builds run tests on Mac and both Linux architectures. To build a local universal DMG,
-run `packaging/mac/dmg.sh 0.6.0` with the version in Cargo.toml. The script tests the updater against that image.
+run `packaging/mac/dmg.sh 0.7.0` with the version in Cargo.toml. The script tests the updater against that image.
 
 Pushing a matching `vX.Y.Z` tag runs the same checks, builds the universal DMG and both native Omarchy players,
 then publishes the DMG and plugin archive on GitHub. `packaging/mac/release.sh X.Y.Z` creates and pushes that tag.
