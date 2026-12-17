@@ -323,6 +323,8 @@ pub enum Scroll {
 /// Everything a click can do. The screen records these with their cells as it draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    #[cfg(feature = "subphase")]
+    Visual(crate::visual::Source),
     Play(i64),
     ToggleFav(i64),
     ToggleSection(&'static str),
@@ -448,6 +450,8 @@ pub struct App {
     /// Tests and renders never touch the network.
     pub offline: bool,
     /// Asks the window code to act: bring up the window, flip it, or quit.
+    #[cfg(feature = "subphase")]
+    pub want_visual: Option<crate::visual::Source>,
     pub want_window: bool,
     pub flip_window: bool,
     /// How the last `window` asked for it.
@@ -507,6 +511,8 @@ impl App {
             art: HashMap::new(),
             started: now,
             offline,
+            #[cfg(feature = "subphase")]
+            want_visual: None,
             want_window: false,
             flip_window: false,
             opens: Opens::default(),
@@ -531,6 +537,11 @@ impl App {
             dirty: false,
             last_save: now,
         }
+    }
+
+    /// A visual-only window never opens the player's library, network, IPC or audio device.
+    pub fn visual_only() -> Self {
+        Self::with(Saved::default(), Radio::new(Sink::Silent), None, true)
     }
 
     /// The real app: saved data, the audio device and the network.
@@ -1223,6 +1234,8 @@ impl App {
             self.focus = Focus::None;
         }
         match action {
+            #[cfg(feature = "subphase")]
+            Action::Visual(source) => self.want_visual = Some(source),
             Action::Play(id) => {
                 if let Some(c) = self.channel(id) {
                     self.play(&c);

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BLIKSEM Visualizer
+Comment=Visualize system audio from your current player or browser
+Exec=bliksem-subphase --system
+Icon=subphase
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=music;laser;techno;visualizer;system audio;subphase;

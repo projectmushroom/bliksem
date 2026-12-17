@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = ["subphase"]
-subphase = ["dep:subphase"]
+subphase = ["dep:subphase", "subphase/pulse"]
 
 [dependencies]
 subphase = { path = "plugins/subphase", optional = true }

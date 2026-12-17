@@ -698,6 +698,24 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) -> Option<(usize, usiz
     let mut art = None;
     if right >= 2 {
         boxed(g, side, 0, right, now_box, Some(copy::NOW));
+        #[cfg(feature = "subphase")]
+        if right >= 39 {
+            use crate::visual::Source;
+            let mut end = cols - 2;
+            #[cfg(target_os = "linux")]
+            {
+                let label = "[S SYSTEM]";
+                end -= len(label);
+                button(g, hits, end, 0, label, BRIGHT, None, Action::Visual(Source::System));
+                end -= 1;
+            }
+            let label = "[V RADIO]";
+            end -= len(label);
+            button(g, hits, end, 0, label, BRIGHT, None, Action::Visual(Source::Radio));
+            if end >= side + 26 {
+                g.put(end - 8, 0, " VISUAL ", AMBER);
+            }
+        }
         if now_box == NOW_ROWS + 2 {
             art = now_pane(g, app, hits, side + 1, 1, right - 2);
         }
@@ -786,6 +804,25 @@ mod tests {
     fn cell_of(hits: &Hits, want: &Action) -> (usize, usize) {
         let (r, _) = hits.clicks.iter().rev().find(|(_, a)| a == want).unwrap_or_else(|| panic!("no hit for {want:?}"));
         (r.x, r.y)
+    }
+
+    #[cfg(all(feature = "subphase", target_os = "linux"))]
+    #[test]
+    fn visual_buttons_work_without_a_key_and_leave_the_radio_idle() {
+        use crate::visual::Source;
+        let mut app = App::visual_only();
+        assert!(app.offline && app.key().is_empty() && app.current.is_none());
+        let mut hits = Hits::default();
+        draw(&mut Grid::new(93, 38), &mut app, &mut hits);
+        for source in [Source::System, Source::Radio] {
+            app.focus = Focus::Key;
+            let action = Action::Visual(source);
+            let (x, y) = cell_of(&hits, &action);
+            app.act(hits.action_at(x, y).unwrap().clone());
+            assert_eq!(app.want_visual.take(), Some(source));
+            assert_eq!(app.focus, Focus::None);
+            assert!(!app.wants_music());
+        }
     }
 
     #[test]

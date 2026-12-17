@@ -1,38 +1,113 @@
 //! BLIKSEM owns playback, keyboard focus, window lifetime and presentation.
-//! Subphase consumes a copy of fresh samples on the drawing thread.
+//! Only one input feeds the show. The monitor lives exactly as long as its view.
 use crate::{crt::Crt, meter::Meter};
 use std::time::{Duration, Instant};
-use subphase::{ColorMode, Renderer, Show};
+use subphase::{Capture, ColorMode, Renderer, Show};
 use winit::keyboard::{Key, NamedKey};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Radio,
+    #[cfg(target_os = "linux")]
+    System,
+}
+
 pub struct Visual {
-    show: Show,
+    pub show: Show,
     gpu: Renderer,
+    input: Option<Capture>,
+    standalone: bool,
     cursor: usize,
     samples: Vec<(f32, f32)>,
     last: Instant,
     pub hud_until: Instant,
+    output_until: Instant,
+    help: bool,
 }
 
 impl Visual {
-    pub fn new(crt: &Crt, format: wgpu::TextureFormat) -> Self {
-        Self {
-            show: Show::default(),
+    pub fn new(
+        crt: &Crt,
+        format: wgpu::TextureFormat,
+        show: Show,
+        source: Source,
+        standalone: bool,
+    ) -> Self {
+        let now = Instant::now();
+        let mut v = Self {
+            show,
             gpu: Renderer::new(&crt.device, format),
+            input: None,
+            standalone,
             cursor: 0,
             samples: Vec::new(),
-            last: Instant::now(),
-            hud_until: Instant::now() + Duration::from_secs(4),
-        }
+            last: now,
+            hud_until: now,
+            output_until: now,
+            help: false,
+        };
+        v.select(source);
+        v
+    }
+
+    fn select(&mut self, source: Source) {
+        self.input = match source {
+            Source::Radio => None,
+            #[cfg(target_os = "linux")]
+            Source::System => Some(Capture::default()),
+        };
+        self.show.reset_audio();
+        self.output_until = Instant::now() + Duration::from_secs(2);
+        self.wake();
+    }
+
+    pub fn system(&self) -> bool {
+        self.input.is_some()
     }
 
     pub fn wake(&mut self) {
         self.hud_until = Instant::now() + Duration::from_secs(4);
     }
 
+    fn controls(&self) -> &'static str {
+        if self.standalone {
+            "[O OUTPUT] [M MODE] [C RGB] [F FULL] [Q QUIT]"
+        } else if self.system() {
+            "[S RADIO] [O OUTPUT] [M MODE] [C RGB] [V BACK]"
+        } else if cfg!(target_os = "linux") {
+            "[S SYSTEM] [M MODE] [C RGB] [F FULL] [V BACK]"
+        } else {
+            "[R MIX] [M MODE] [C RGB] [F FULL] [V BACK]"
+        }
+    }
+
+    pub fn shortcut_at(&self, size: [u32; 2], pos: [f32; 2]) -> Option<char> {
+        if self.help || Instant::now() >= self.hud_until {
+            return None;
+        }
+        subphase::shortcut_at(self.controls(), size, pos)
+    }
+
     pub fn key(&mut self, key: Key<&str>) -> bool {
         let handled = match key {
-            Key::Character("?") => true,
+            Key::Character("?") => {
+                self.help = !self.help;
+                true
+            }
+            #[cfg(target_os = "linux")]
+            Key::Character("s" | "S") if !self.standalone => {
+                self.select(if self.system() {
+                    Source::Radio
+                } else {
+                    Source::System
+                });
+                true
+            }
+            Key::Character("o" | "O") if self.system() => {
+                self.input.as_mut().unwrap().next_output();
+                self.output_until = Instant::now() + Duration::from_secs(2);
+                true
+            }
             Key::Character(c) => self.show.key(&c.to_ascii_lowercase()),
             Key::Named(NamedKey::ArrowLeft) => self.show.key("left"),
             Key::Named(NamedKey::ArrowRight) => self.show.key("right"),
@@ -40,6 +115,9 @@ impl Visual {
         };
         if handled {
             self.wake();
+            if key != Key::Character("?") {
+                self.help = false;
+            }
         }
         handled
     }
@@ -55,18 +133,48 @@ impl Visual {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
-        let rate = meter.fresh(&mut self.cursor, &mut self.samples);
-        self.show
-            .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
+        let ready = if let Some(input) = &mut self.input {
+            input.pump(&mut self.show)
+        } else {
+            let rate = meter.fresh(&mut self.cursor, &mut self.samples);
+            self.show
+                .feed(rate, self.samples.iter().map(|(l, r)| (l + r) * 0.5));
+            true
+        };
         let frame = self.show.advance(dt);
-        let status = (now < self.hud_until).then(|| self.show.status("BLIKSEM"));
-        let hud = status
-            .as_deref()
-            .map(|text| [text, "M MODE  V BACK  1-5 SCENE  A AUTO  C RGB  I DRIVE"]);
+        let status = (now < self.hud_until || !ready).then(|| {
+            if let Some(input) = &self.input {
+                if !ready || now < self.output_until {
+                    let state = if ready { frame.mode.name() } else { "OFFLINE" };
+                    let label: String = input
+                        .output_label()
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || matches!(c, '/' | '-') {
+                                c
+                            } else {
+                                ' '
+                            }
+                        })
+                        .collect();
+                    return format!("SYSTEM {state} / {label}");
+                }
+                self.show.status("SYSTEM")
+            } else {
+                self.show.status("RADIO")
+            }
+        });
+        let hud = if self.help {
+            Some([
+                "1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE  C RGB",
+                "F FULL  [ ] DELAY  ESC EXIT  ? CLOSE",
+            ])
+        } else {
+            status.as_deref().map(|text| [text, self.controls()])
+        };
         self.gpu.draw(&crt.queue, encoder, target, size, frame, hud);
     }
 }
-
 /// A 50 ms block for the silent visual demo. The simulated breakdown and
 /// bass return pass through the same meter and analyzer as a real stream.
 pub fn push_demo(meter: &Meter, tick: u64) {
@@ -128,6 +236,38 @@ pub async fn snapshot(
 mod tests {
     use super::*;
     use crate::meter::Levels;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn switching_inputs_resets_the_beat_but_keeps_the_look() {
+        pollster::block_on(crate::crt::render_offscreen(
+            300,
+            200,
+            |crt, format, _, _| {
+                let mut v = Visual::new(crt, format, Show::default(), Source::Radio, false);
+                for _ in 0..120 {
+                    v.show.demo(0.05);
+                }
+                assert!(v.show.frame().audio.live);
+                for key in ["m", "3", "c", "]", "a", "s"] {
+                    assert!(v.key(Key::Character(key)));
+                }
+                assert!(v.system());
+                assert_eq!(v.show.frame().audio.beats, 0);
+                assert!(!v.show.frame().audio.live);
+                assert!(v.key(Key::Character("s")));
+                assert!(!v.system());
+                let f = v.show.frame();
+                assert_eq!((f.mode, f.scene, f.palette), (ColorMode::Unleashed, 2, 1));
+                assert_eq!(v.show.delay(), 20);
+                assert!(!v.show.automatic);
+                let mut standalone =
+                    Visual::new(crt, format, Show::default(), Source::System, true);
+                assert!(!standalone.key(Key::Character("s")));
+                assert!(standalone.system());
+            },
+        ));
+    }
 
     #[test]
     fn samples_are_delivered_once_even_across_ring_wrap() {

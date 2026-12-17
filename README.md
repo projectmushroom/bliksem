@@ -2,17 +2,19 @@
   <img src="docs/logo.png" alt="BLIKSEM" width="360">
 </p>
 
-<p align="center"><b>A DI.fm player on an amber CRT, because a normal music app is fucking boring.</b><br>
+<p align="center"><b>DI.fm techno radio on an amber CRT. A full-screen visualizer for whatever you play.</b><br>
 One app for Mac and Omarchy Linux, in Rust.</p>
 
 ![Oscilloscope and spectrum on Deep Tech](docs/scope-spectrum.jpg)
 
-The whole screen is a grid of characters in the IBM VGA ROM font, painted into a framebuffer and pushed through a CRT
+The radio screen is a grid of characters in the IBM VGA ROM font, painted into a framebuffer and pushed through a CRT
 shader: curved glass, phosphor glow, scanlines, vignette. One colour only, like a real amber tube, so everything is the
 same phosphor at a different brightness. Album art gets pixelated and turned amber too. All the copy lives in
 `src/copy.rs`, so tune the swearing there.
 
-You need a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
+On Linux, run `bliksem --system` to go straight to visuals for your browser, music player or other desktop audio. No account needed.
+
+Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
 
 | | |
@@ -46,7 +48,8 @@ likes and habits. To build it yourself: `packaging/mac/build.sh`.
 | | |
 |---|---|
 | `Space` | play or stop |
-| `V` | enter or leave Subphase |
+| `V` | visualize BLIKSEM playback or return to the player |
+| `S` | visualize system audio or switch between System and Radio on Linux |
 | `↑` `↓` | hop channels |
 | `F`, `F11` | fullscreen, `Esc` to leave |
 | `Cmd`/`Ctrl` `+` `-` `0` | zoom |
@@ -70,9 +73,20 @@ speaks MPRIS, so media keys and Omarchy's media widget just work.
 
 ## Subphase
 
-Press **V** with no text field focused to turn the player window into a live visualizer.
-Press **V**, **Esc** or click to return. Space still plays or stops, the up and down arrows hop channels, and **F** switches fullscreen.
-Move the pointer to bring the controls back.
+Choose what drives the visuals in the **Now Playing** header. Keyboard shortcuts work when you’re outside a text field.
+
+- **V Radio** taps the player's own audio, including rewind. Space and the up/down arrows still control playback. There’s no second stream.
+- **S System** listens to the selected Linux playback output. Press **O** to cycle through outputs and back to **Auto**, which follows the default. Pinning an output only changes what BLIKSEM monitors. If it disconnects, BLIKSEM waits for it to return.
+- Press **S** during visuals to switch feeds. Playback continues, so the system mix includes BLIKSEM if it is playing there. Stop it first if you only want the browser. The new input gets a fresh beat estimate and keeps your scene, colour mode and delay.
+- **V**, **Esc** or a click on the scene returns to the radio and releases the monitor. **F** toggles fullscreen. Move the pointer to reveal buttons or press **?** for shortcuts.
+
+### Visualizer only
+
+Run `bliksem --system` on Linux. This launch skips saved radio data, playback, update checks and the radio control socket. It can run alongside an existing player. **Esc** or **Q** quits. **O** selects the output here too.
+
+Both system paths use `pactl` and `parec` from libpulse with PulseAudio or PipeWire’s PulseAudio service. Everything mixed into that output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
+
+### Colour and movement
 
 **Bleed** is the default. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
 
@@ -87,15 +101,12 @@ Move the pointer to bring the controls back.
 | [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
 
 The default build includes the optional `subphase` Cargo feature. Build with `cargo build --no-default-features` to leave it out.
-The bundled crate in `plugins/subphase` takes fresh PCM from the output meter and renders through the existing wgpu device.
-It follows what the player plays, including rewind. It opens no microphone, system monitor or additional DI.fm connection.
-The host owns the surface and event loop. The GPU resources live only while visuals are open.
-The separate Subphase desktop app handles system audio for other players.
+The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and Linux monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
 
 Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
 `cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
 To try this build alongside the Omarchy install, copy the release binary to `~/.local/bin/bliksem-subphase`.
-For live playback quit any running BLIKSEM first. A second launch normally forwards to the running player.
+For the local launchers, install `dev/bliksem-*.desktop` under `~/.local/share/applications`. **BLIKSEM Visualizer** starts independently. **BLIKSEM Radio + Visuals** shares the existing player lock, so quit an older player with **Ctrl+Q** first. Just closing its window may leave it running.
 
 ## Listening controls
 

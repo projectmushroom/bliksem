@@ -86,3 +86,56 @@ pub fn paint(lines: [&str; 2]) -> Vec<u8> {
     }
     buf
 }
+
+/// Return the shortcut for a bracketed control on the second HUD line.
+/// Uses physical pixels and the same bottom-centred transform as show.wgsl.
+pub fn shortcut_at(line: &str, [w, h]: [u32; 2], [x, y]: [f32; 2]) -> Option<char> {
+    let scale = (w as f32 / 740.).clamp(0.55, 3.);
+    let row = (y - h as f32) / scale + 64.;
+    if !(29.0..58.0).contains(&row) {
+        return None;
+    }
+    let offset = (x - w as f32 / 2.) / scale + line.len().min(52) as f32 * 6.;
+    if offset < 0. {
+        return None;
+    }
+    let index = (offset / 12.) as usize;
+    let mut button = None;
+    for (i, c) in line.chars().take(52).enumerate() {
+        if c == '[' {
+            button = line.as_bytes().get(i + 1).map(|b| *b as char);
+        }
+        if i == index {
+            return button;
+        }
+        if c == ']' {
+            button = None;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn buttons_follow_the_text_at_different_scales() {
+        let line = "[S SYSTEM] [M MODE]";
+        for scale in [1., 2.] {
+            let w = 740. * scale;
+            let h = 440. * scale;
+            let at = |dx: f32, dy: f32| {
+                shortcut_at(
+                    line,
+                    [w as u32, h as u32],
+                    [w * 0.5 + dx * scale, h - dy * scale],
+                )
+            };
+            assert_eq!(at(-90., 23.), Some('S'));
+            assert_eq!(at(12., 23.), None);
+            assert_eq!(at(60., 23.), Some('M'));
+            assert_eq!(at(60., 46.), None);
+            assert_eq!(at(160., 23.), None);
+        }
+    }
+}

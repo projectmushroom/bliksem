@@ -1,6 +1,10 @@
 //! Embedded Subphase. Feed fresh PCM on the host's visual thread, advance
 //! once per frame, then encode into the host's existing wgpu command stream.
 mod audio;
+#[cfg(feature = "pulse")]
+mod capture;
+#[cfg(feature = "pulse")]
+pub use capture::Capture;
 mod color;
 mod demo;
 mod hud;
@@ -8,6 +12,7 @@ mod render;
 pub use audio::Audio;
 pub use color::ColorMode;
 pub use demo::demo_sample;
+pub use hud::shortcut_at;
 pub use render::Renderer;
 
 pub const SCENES: [&str; 5] = ["Eclipse", "Slipstream", "Acid Bloom", "Silk", "Reactor"];

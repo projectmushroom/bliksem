@@ -4,6 +4,7 @@
 //!   bliksem window drawer|workspace|fullscreen    on Hyprland: small under the bar, on a workspace of its own, or fullscreen
 //!   bliksem report                           everything needed to diagnose a problem, for an agent to read. No key
 //!   bliksem mark [what you heard]            note this moment in the log
+//!   bliksem --system                         Linux playback visualizer, no radio or listen key
 //!   bliksem --demo                           fake data and fake meters, never connects
 //!   bliksem --snap out.png [--size 1224x800] [--scale 2] [--zoom 1] [--t 1.0] [--slots vu,wave]    render the demo with no window
 //!   bliksem --text [--size 1224x800]         print the demo screen as text
@@ -181,6 +182,9 @@ struct Player {
     hits: Hits,
     fb: Vec<u8>,
     boot_fb: Vec<u8>,
+    standalone: bool,
+    #[cfg(feature = "subphase")]
+    last_show: Option<subphase::Show>,
     demo: bool,
     demo_tick: u64,
     start: Instant,
@@ -241,7 +245,7 @@ impl Player {
 
     fn open_window(&mut self, el: &ActiveEventLoop) {
         self.shown = self.app.opens;
-        place(self.shown);
+        if !self.standalone { place(self.shown); }
         let (size, least) = if self.shown == Opens::Drawer { (DRAWER, (640.0, 480.0)) } else { ((1224.0, 800.0), (960.0, 600.0)) };
         let attrs = Window::default_attributes().with_title(copy::APP).with_inner_size(LogicalSize::new(size.0, size.1)).with_min_inner_size(LogicalSize::new(least.0, least.1));
         #[cfg(target_os = "macos")]
@@ -252,7 +256,12 @@ impl Player {
         #[cfg(target_os = "linux")]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            attrs.with_name("bliksem", "bliksem")
+            if self.standalone {
+                attrs.with_name("bliksem-visualizer", "bliksem-visualizer").with_title("BLIKSEM Visualizer")
+                    .with_min_inner_size(LogicalSize::new(480., 300.))
+            } else {
+                attrs.with_name("bliksem", "bliksem")
+            }
         };
         let window = Arc::new(el.create_window(attrs).expect("no window"));
         let surface = self.instance.create_surface(window.clone()).expect("no surface");
@@ -273,9 +282,63 @@ impl Player {
         surface.configure(&crt.device, &config);
         self.live = Some(Live {
             #[cfg(feature = "subphase")]
-            visual: (flag("--subphase") && self.app.focus == app::Focus::None).then(|| visual::Visual::new(&crt, format)),
+            visual: None,
             window, surface, config, crt
         });
+        #[cfg(all(feature = "subphase", target_os = "linux"))]
+        if self.standalone {
+            self.open_visual(visual::Source::System);
+            return;
+        }
+        #[cfg(feature = "subphase")]
+        if flag("--subphase") && self.app.focus == app::Focus::None {
+            self.open_visual(visual::Source::Radio);
+        }
+    }
+
+    #[cfg(feature = "subphase")]
+    fn open_visual(&mut self, source: visual::Source) {
+        let Some(live) = &mut self.live else { return };
+        self.hits = Hits::default();
+        let show = self.last_show.take().unwrap_or_default();
+        live.visual = Some(visual::Visual::new(&live.crt, live.config.format, show, source, self.standalone));
+        live.window.request_redraw();
+    }
+
+    #[cfg(feature = "subphase")]
+    fn visual_key(&mut self, el: &ActiveEventLoop, key: Key<&str>, repeat: bool) -> bool {
+        let live = self.live.as_mut().unwrap();
+        let Some(v) = &mut live.visual else {
+            let source = match key {
+                Key::Character("v" | "V") => visual::Source::Radio,
+                #[cfg(target_os = "linux")]
+                Key::Character("s" | "S") => visual::Source::System,
+                _ => return false,
+            };
+            if !repeat { self.open_visual(source); }
+            return true;
+        };
+        if repeat && !matches!(key, Key::Character("[" | "]") | Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)) {
+            return true;
+        }
+        match key {
+            Key::Named(NamedKey::Escape) | Key::Character("v" | "V") => {
+                if self.standalone {
+                    el.exit();
+                } else {
+                    self.last_show = live.visual.take().map(|v| v.show);
+                    live.window.set_cursor_visible(true);
+                    live.window.set_cursor(CursorIcon::Default);
+                    live.window.request_redraw();
+                }
+            }
+            Key::Character("q" | "Q") if self.standalone => el.exit(),
+            Key::Character("f" | "F") | Key::Named(NamedKey::F11) => self.outcome(el, Outcome::Fullscreen),
+            _ if v.key(key) => live.window.request_redraw(),
+            // In system mode a stray Space or arrow must never start the radio.
+            _ => return v.system(),
+        }
+        true
     }
 
     fn render(&mut self) {
@@ -412,15 +475,24 @@ impl ApplicationHandler for Player {
             let live = self.live.as_mut().unwrap();
             if let Some(visual) = &mut live.visual {
                 match &event {
-                    WindowEvent::CursorMoved { .. } => {
+                    WindowEvent::CursorMoved { position, .. } => {
                         visual.wake();
-                        live.window.set_cursor(CursorIcon::Default);
+                        let scale = live.window.scale_factor();
+                        self.mouse = Some(((position.x / scale) as f32, (position.y / scale) as f32));
+                        let over = visual.shortcut_at([live.config.width, live.config.height], [position.x as f32, position.y as f32]);
+                        live.window.set_cursor(if over.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
                         return;
                     }
                     WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                        live.visual = None;
-                        live.window.set_cursor_visible(true);
-                        live.window.request_redraw();
+                        let scale = live.window.scale_factor() as f32;
+                        let shortcut = self.mouse.and_then(|(x,y)| visual.shortcut_at([live.config.width,live.config.height], [x*scale,y*scale]));
+                        if let Some(key) = shortcut {
+                            self.visual_key(el, Key::Character(&key.to_string()), false);
+                        } else if self.standalone {
+                            visual.wake();
+                        } else {
+                            self.visual_key(el, Key::Named(NamedKey::Escape), false);
+                        }
                         return;
                     }
                     WindowEvent::MouseWheel { .. } => return,
@@ -456,26 +528,12 @@ impl ApplicationHandler for Player {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let command = if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() };
                 #[cfg(feature = "subphase")]
-                if self.app.focus == app::Focus::None && !command && !self.mods.alt_key() {
-                    let live = self.live.as_mut().unwrap();
-                    let key = event.logical_key.as_ref();
-                    let toggle = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
-                    if toggle || (live.visual.is_some() && key == Key::Named(NamedKey::Escape)) {
-                        if !event.repeat {
-                            if live.visual.take().is_none() {
-                                live.visual = Some(visual::Visual::new(&live.crt, live.config.format));
-                                self.hits = Hits::default();
-                            }
-                            live.window.set_cursor_visible(true);
-                            live.window.request_redraw();
-                        }
+                if self.app.focus == app::Focus::None {
+                    if !command && !self.mods.alt_key() && self.visual_key(el, event.logical_key.as_ref(), event.repeat) {
                         return;
                     }
-                    if live.visual.is_some() && event.repeat && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m")) {
-                        return;
-                    }
-                    if live.visual.as_mut().is_some_and(|v| v.key(key)) {
-                        live.window.request_redraw();
+                    if self.standalone {
+                        if command && matches!(event.logical_key.as_ref(), Key::Character("q" | "Q")) { el.exit(); }
                         return;
                     }
                 }
@@ -530,6 +588,10 @@ impl ApplicationHandler for Player {
                 }
                 if let Some(action) = self.cell().and_then(|(x, y)| self.hits.action_at(x, y).cloned()) {
                     self.app.act(action);
+                    #[cfg(feature = "subphase")]
+                    if let Some(source) = self.app.want_visual.take() {
+                        self.open_visual(source);
+                    }
                 } else {
                     self.app.focus = app::Focus::None;
                 }
@@ -588,7 +650,7 @@ impl ApplicationHandler for Player {
                 }
             }
             // The clock and the radio state run here, not in the paint, so they keep going while the window is hidden.
-            self.app.update();
+            if !self.standalone { self.app.update(); }
             #[cfg(target_os = "macos")]
             {
                 tray::Tray::poll(&mut self.app);
@@ -649,6 +711,18 @@ fn defer_to(owner: &str, mut why: std::io::Error) -> ! {
 }
 
 fn main() {
+    let standalone = flag("--system");
+    if standalone {
+        if !cfg!(all(feature = "subphase", target_os = "linux")) {
+            eprintln!("--system requires Linux and the subphase feature");
+            std::process::exit(2);
+        }
+        if std::env::args().nth(1).as_deref() != Some("--system") ||
+            ["--demo", "--play", "--stream", "--import-check", "--text", "--snap", "--bench"].iter().any(|f| flag(f)) {
+            eprintln!("usage: bliksem --system");
+            std::process::exit(2);
+        }
+    }
     match std::env::args().nth(1).as_deref() {
         Some(word @ ("export" | "import")) => match library::run(word) {
             Ok(reply) => return println!("{reply}"),
@@ -679,7 +753,7 @@ fn main() {
     let ask = match (&word, &how) {
         (Some(w), Some(h)) => Some(format!("{w} {h}")),
         (Some(w), None) => Some(w.clone()),
-        (None, _) => (!dev).then(|| "show".to_string()),
+        (None, _) => (!dev && !standalone).then(|| "show".to_string()),
     };
     let asked = match ask.as_deref().map(ctl::send) {
         Some(Ok(reply)) => {
@@ -771,14 +845,14 @@ fn main() {
 
     let demo = flag("--demo");
     // Before anything that plays: no answer above doesn't mean no player. Only the lock says so.
-    // The demo plays nothing and takes no lock.
+    // Demo and standalone visuals never contact the running player or take its lock.
     if !demo && let Some(why) = asked && let Err(owner) = ctl::claim() {
         defer_to(&owner, why);
     }
     let el = EventLoop::new().expect("no event loop");
     // Wayland needs the display connection up front to create a surface.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle())));
-    let mut opened = if demo { App::demo() } else { App::open() };
+    let mut opened = if standalone { App::visual_only() } else if demo { App::demo() } else { App::open() };
     opened.stream_override = arg("--stream");
     if word.as_deref() == Some("window") {
         opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
@@ -791,6 +865,9 @@ fn main() {
         hits: Hits::default(),
         fb: vec![],
         boot_fb: vec![],
+        standalone,
+        #[cfg(feature = "subphase")]
+        last_show: None,
         demo,
         demo_tick: 0,
         start: Instant::now(),
