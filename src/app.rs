@@ -1409,6 +1409,8 @@ impl App {
             Input::Text(t) if self.drive.active && t.eq_ignore_ascii_case("b") => self.act(Action::Sky),
             #[cfg(feature = "subphase")]
             Input::Text(t) if self.drive.active && !self.drive.classic && t.eq_ignore_ascii_case("m") => self.act(Action::SkyMode),
+            #[cfg(feature = "subphase")]
+            Input::Text(t) if self.drive.active && !self.drive.classic && t == "0" => self.drive.sky_colour = None,
             Input::Escape if self.drive.active => self.act(Action::NightDrive),
             Input::Left if self.drive.active => self.act(Action::Browse(-1)),
             Input::Right if self.drive.active => self.act(Action::Browse(1)),

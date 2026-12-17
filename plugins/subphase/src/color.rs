@@ -4,9 +4,9 @@ use crate::Audio;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
     #[default]
+    Phosphor,
     Bleed,
     Unleashed,
-    Phosphor,
 }
 
 impl ColorMode {
@@ -18,7 +18,7 @@ impl ColorMode {
         }
     }
 
-    pub(crate) fn next(self) -> Self {
+    pub fn next(self) -> Self {
         match self {
             Self::Bleed => Self::Unleashed,
             Self::Unleashed => Self::Phosphor,

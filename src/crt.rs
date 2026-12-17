@@ -1,6 +1,9 @@
 //! Runs the CRT shader over the framebuffer. Windows and headless renders share this one path.
 use bytemuck::{Pod, Zeroable};
 
+/// Barrel bend shared by the terminal, hit testing and full-window visualizers.
+pub const CURVE: f32 = 0.045;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
@@ -104,7 +107,10 @@ impl Crt {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("CURVE", CURVE as f64)],
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,

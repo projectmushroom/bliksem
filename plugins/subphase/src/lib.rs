@@ -206,6 +206,7 @@ impl Show {
             }
             "g" => self.set_flux(!self.flux()),
             "m" => self.set_mode(self.frame.mode.next()),
+            "0" => self.set_mode(ColorMode::Phosphor),
             "c" => self.frame.palette = (self.frame.palette + 1) % 5,
             "i" => self.set_intensity((self.frame.intensity + 1) % 3),
             "r" => self.shuffle(),

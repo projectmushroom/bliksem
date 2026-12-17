@@ -21,6 +21,7 @@ fn fullscreen(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
 
 // Same phosphor and barrel coefficient as BLIKSEM's CRT. Colour is applied
 // after feedback, so even a hot switch back to Phosphor has no RGB residue.
+override CURVE: f32;
 const amber = vec3f(1., 168./255., 31./255.);
 fn sampleScene(uv:vec2f) -> vec3f {
     return textureSampleLevel(memoryTex, filtering, uv, 0.).rgb;
@@ -35,7 +36,7 @@ fn tube(uv:vec2f, y:f32, amount:f32) -> vec3f {
     let p = uv*2.-1.;
     let radius = length(p);
     let curvature = 1.-smoothstep(.38,1.,amount);
-    let glass = p*(1.+.045*curvature*dot(p,p));
+    let glass = p*(1.+CURVE*curvature*dot(p,p));
     let border = 1.-smoothstep(.995,1.,max(abs(glass.x),abs(glass.y)));
     let q = glass*.5+.5;
     let light = sampleScene(q);

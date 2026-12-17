@@ -44,6 +44,12 @@ fn texture(device: &Device, [width, height]: [u32; 2], usage: TextureUsages) -> 
 
 impl Renderer {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
+        Self::with_curvature(device, format, 0.045)
+    }
+
+    /// Set the barrel coefficient once at pipeline creation. A host that
+    /// bends the final composite can pass zero for an embedded layer.
+    pub fn with_curvature(device: &Device, format: TextureFormat, curve: f32) -> Self {
         let shader = device.create_shader_module(include_wgsl!("show.wgsl"));
         let pipeline = |name: &str, format: TextureFormat| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -61,7 +67,10 @@ impl Renderer {
                 fragment: Some(FragmentState {
                     module: &shader,
                     entry_point: Some(name),
-                    compilation_options: Default::default(),
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &[("CURVE", curve as f64)],
+                        ..Default::default()
+                    },
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,

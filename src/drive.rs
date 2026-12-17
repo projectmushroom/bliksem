@@ -63,17 +63,12 @@ impl App {
 impl Drive {
     #[cfg(feature = "subphase")]
     pub fn sky_mode(&self) -> subphase::ColorMode {
-        self.sky_colour.unwrap_or(subphase::ColorMode::Phosphor)
+        self.sky_colour.unwrap_or_default()
     }
 
     #[cfg(feature = "subphase")]
     pub fn cycle_sky_mode(&mut self) {
-        use subphase::ColorMode::*;
-        self.sky_colour = Some(match self.sky_mode() {
-            Phosphor => Bleed,
-            Bleed => Unleashed,
-            Unleashed => Phosphor,
-        });
+        self.sky_colour = Some(self.sky_mode().next());
     }
 
     fn step(&mut self, playing: bool, levels: &[f32], now: Instant) {
@@ -201,7 +196,7 @@ pub fn draw(g: &mut Grid, app: &mut App, hits: &mut Hits) {
             let label = format!("[M {}]", mode.name().to_uppercase());
             button(g, hits, 36, 0, &label, BRIGHT, None, Action::SkyMode);
             if mode != subphase::ColorMode::Phosphor && g.cols >= 73 {
-                g.put(51, 0, "C RGB", AMBER);
+                g.put(51, 0, "C PAL", AMBER);
             }
             if g.cols >= 105 { g.put(68, 0, "G FLUX", if app.drive.flux { BRIGHT } else { DIM }); }
             if g.cols >= 94 { g.put(58, 0, if app.drive.potato { "P POTATO" } else { "P HI RES" }, AMBER); }
@@ -363,7 +358,7 @@ mod tests {
         app.input(Input::Text("n".into()));
         let (g, hits) = render(&mut app, 93, 38);
         assert!(g.text().contains("[M PHOSPHOR]"));
-        assert!(!g.text().contains("RGB"));
+        assert!(!g.text().contains("C PAL"));
         let (rect, _) = hits.clicks.iter().find(|(_, a)| *a == Action::SkyMode).unwrap();
         app.act(hits.action_at(rect.x, rect.y).unwrap().clone());
         assert_eq!(app.drive.sky_mode(), Bleed);
@@ -374,6 +369,9 @@ mod tests {
         assert_eq!(app.drive.sky_mode(), Unleashed, "classic sky ignores M");
         app.input(Input::Text("b".into()));
         app.input(Input::Text("m".into()));
+        assert_eq!(app.drive.sky_mode(), Phosphor);
+        app.input(Input::Text("m".into()));
+        app.input(Input::Text("0".into()));
         assert_eq!(app.drive.sky_mode(), Phosphor);
     }
 

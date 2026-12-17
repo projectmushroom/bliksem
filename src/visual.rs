@@ -60,7 +60,7 @@ impl Visual {
         let now = Instant::now();
         let mut v = Self {
             show,
-            gpu: Renderer::new(&crt.device, format),
+            gpu: Renderer::with_curvature(&crt.device, format, crate::crt::CURVE),
             input: None,
             standalone,
             cursor: 0,
@@ -98,13 +98,13 @@ impl Visual {
 
     fn controls(&self) -> &'static str {
         if self.standalone {
-            "[O OUT] [G FLUX] [M MODE] [C RGB] [F FULL] [Q QUIT]"
+            "[O OUT] [G FLUX] [M COLOR] [C PAL] [F FULL] [Q QUIT]"
         } else if self.system() {
-            "[S RADIO] [O OUT] [G FLUX] [M MODE] [C RGB] [V BACK]"
+            "[S DI] [O OUT] [G FLUX] [M COLOR] [C PAL] [V BACK]"
         } else if cfg!(any(target_os = "linux", target_os = "macos")) {
-            "[S SYS] [G FLUX] [M MODE] [C RGB] [F FULL] [V BACK]"
+            "[S SYS] [G FLUX] [M COLOR] [C PAL] [F FULL] [V BACK]"
         } else {
-            "[R MIX] [G FLUX] [M MODE] [C RGB] [F FULL] [V BACK]"
+            "[R MIX] [G FLUX] [M COLOR] [C PAL] [F FULL] [V BACK]"
         }
     }
 
@@ -252,14 +252,14 @@ impl Visual {
         } else if self.help {
             Some([
                 if self.show.flux() {
-                    "G BACK  1-5 SCENE  R NEW FLOW  I DRIVE  M MODE"
+                    "G BACK  1-5 SCENE  R FLOW  I DRIVE  M COLOR  0 AMBER"
                 } else {
-                    "G FLUX  1-5 SCENE  R MIX  A AUTO  I DRIVE  M MODE"
+                    "G FLUX 1-5 PICK R MIX A AUTO I DRIVE M COLOR 0 AMBER"
                 },
                 if app.demo {
-                    "C RGB  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS"
+                    "C PAL  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS"
                 } else {
-                    "U UPDATE  C RGB  F FULL  P POTATO  [ ] DELAY  ? BACK"
+                    "U UPDATE  C PAL  F FULL  P POTATO  [ ] DELAY  ? BACK"
                 },
             ])
         } else {
@@ -323,7 +323,8 @@ impl Sky {
             view: Self::target(crt, size),
             size,
             rendered_mode: None,
-            gpu: Renderer::new(&crt.device, wgpu::TextureFormat::Rgba8Unorm),
+            // The terminal bends the completed city and sky together.
+            gpu: Renderer::with_curvature(&crt.device, wgpu::TextureFormat::Rgba8Unorm, 0.),
             last: None,
             cursor: 0,
             samples: Vec::new(),
@@ -375,7 +376,7 @@ impl Sky {
         }
         if !frozen || self.rendered_mode != Some(mode) {
             // Override only this frame. Expanding to the full show restores
-            // its own colour mode, including Bleed on the first visit.
+            // its own colour mode, independent of the sky.
             let mut frame = self.show.frame();
             frame.mode = mode;
             self.gpu
@@ -451,7 +452,7 @@ pub async fn snapshot(
 ) -> Option<Vec<u8>> {
     let show = demo_at(t, scene, mode);
     crate::crt::render_offscreen(width, height, |crt, format, encoder, view| {
-        let mut renderer = Renderer::new(&crt.device, format);
+        let mut renderer = Renderer::with_curvature(&crt.device, format, crate::crt::CURVE);
         renderer.draw(
             &crt.queue,
             encoder,
@@ -490,7 +491,7 @@ mod tests {
                 assert!(v.key(Key::Character("s")));
                 assert!(!v.system());
                 let f = v.show.frame();
-                assert_eq!((f.mode, f.scene, f.palette), (ColorMode::Unleashed, 2, 1));
+                assert_eq!((f.mode, f.scene, f.palette), (ColorMode::Bleed, 2, 1));
                 assert_eq!(v.show.delay(), 20);
                 assert!(!v.show.automatic);
                 let mut standalone =
@@ -571,8 +572,8 @@ mod tests {
                 assert!(sky.key("g"));
                 assert!(sky.rendered_mode.is_none());
                 assert!(sky.show.flux());
-                sky.show.set_mode(ColorMode::Phosphor);
-                let mut renderer = Renderer::new(&crt.device, format);
+                assert_eq!(sky.show.frame().mode, ColorMode::Phosphor);
+                let mut renderer = Renderer::with_curvature(&crt.device, format, crate::crt::CURVE);
                 renderer.draw(
                     &crt.queue,
                     encoder,
@@ -603,6 +604,32 @@ mod tests {
     }
 
     #[test]
+    fn drops_and_scene_changes_stay_amber_until_the_user_opts_in() {
+        use ColorMode::*;
+        let mut show = Show::seeded(909);
+        for key in ["1", "2", "3", "4", "5", "r", "c", "p", "g"] {
+            assert!(show.key(key));
+            let frame = show.demo(0.05);
+            assert_eq!(frame.mode, Phosphor);
+            assert_eq!(frame.color_amount(), 0.);
+        }
+        for mode in [Bleed, Unleashed, Phosphor, Bleed] {
+            assert!(show.key("m"));
+            assert_eq!(show.frame().mode, mode);
+        }
+        assert!(show.key("0"));
+        assert_eq!(show.frame().mode, Phosphor);
+        assert!(show.flux() && show.frame().potato);
+
+        let Some(pixels) = pollster::block_on(snapshot(384, 240, 8., 0, ColorMode::default()))
+        else {
+            return;
+        };
+        assert!(pixels.as_chunks::<4>().0.iter().all(amber));
+        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 120));
+    }
+
+    #[test]
     fn bleed_starts_amber_and_opens_all_the_way_on_a_drop() {
         let snap = |t, mode| pollster::block_on(snapshot(384, 240, t, 0, mode));
         let Some(start) = snap(1., ColorMode::Bleed) else {
@@ -622,7 +649,7 @@ mod tests {
             640,
             400,
             |crt, format, encoder, view| {
-                let mut renderer = Renderer::new(&crt.device, format);
+                let mut renderer = Renderer::with_curvature(&crt.device, format, crate::crt::CURVE);
                 let mut show = Show::default();
                 show.set_mode(ColorMode::Unleashed);
                 let mut first = crt.device.create_command_encoder(&Default::default());
@@ -635,7 +662,7 @@ mod tests {
                     None,
                 );
                 crt.queue.submit(Some(first.finish()));
-                show.key("m");
+                show.key("0");
                 let hud = show.status("BLIKSEM");
                 renderer.draw(
                     &crt.queue,
@@ -643,7 +670,7 @@ mod tests {
                     view,
                     [640, 400],
                     show.demo(0.05),
-                    Some([&hud, "M MODE"]),
+                    Some([&hud, "M COLOR"]),
                 );
             },
         ));

@@ -16,7 +16,7 @@ struct U {
 @group(0) @binding(3) var sky: texture_2d<f32>;
 
 const TAU = 6.2831853;
-const CURVE = 0.045;
+override CURVE: f32;
 // Same padding and corner as ContentView: 18 at the sides and bottom, 30 at the top.
 const PAD = vec2f(18.0, 30.0);
 const PAD_TOTAL = vec2f(36.0, 48.0);

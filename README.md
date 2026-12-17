@@ -13,7 +13,7 @@ same phosphor at a different brightness. Album art gets pixelated and turned amb
 `src/copy.rs`, so tune the swearing there.
 
 [Visualize desktop audio](#visualizer-only) from a browser, music player or live set on Linux or macOS 14.2 and later. No account needed.
-Press **G** for [Flux](#flux), **P** for Potato mode or **U** to [check for updates](#updates).
+Visuals start in amber. Press **M** for [colour](#colour-and-movement), **0** to restore amber, **G** for [Flux](#flux), **P** for Potato mode or **U** to [check for updates](#updates).
 
 Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
@@ -103,9 +103,9 @@ speaks MPRIS, so media keys and Omarchy's media widget just work.
 
 ## Subphase
 
-| Eclipse in Bleed mode | Flux on a bass drop |
+| Eclipse in Phosphor (default) | Flux in Bleed (press M) |
 |---|---|
-| ![Amber beams and coloured arcs around a dark disc](docs/eclipse.png) | ![Two currents of violet and cyan dye flowing through amber](docs/flux.png) |
+| ![Amber beams and glowing arcs around a dark disc](docs/eclipse.png) | ![Two currents of violet and cyan dye flowing through amber](docs/flux.png) |
 
 Choose what drives the visuals in the **Now Playing** header. Keyboard shortcuts work when you’re outside a text field.
 
@@ -141,7 +141,7 @@ Try `bliksem --demo --flux` for a silent demo. Add `--night-drive` to put Flux i
 Reproduce the Flux screenshot above with this command.
 
 ```sh
-bliksem --flux --seed 303 --t 7.55 --size 720x450 --scale 1 --snap flux.png
+bliksem --flux --color-mode bleed --seed 303 --t 7.55 --size 720x450 --scale 1 --snap flux.png
 ```
 
 Flux simulates the time from the start, so longer captures take longer to render.
@@ -154,7 +154,17 @@ Every live session starts with a new combination of proportions, speed, beam pos
 
 ### Colour and movement
 
-**Bleed** is the default for full-window visuals. Colour breaks through the amber phosphor as the music builds. A returning kick after a bass break opens the whole screen into colour, then the tube takes over again. Press **M** once for **Unleashed** (full colour without the CRT) or twice for **Phosphor** (amber glass, scanlines and persistent trails). A third press returns to Bleed. Scene changes keep the current mode.
+**Phosphor is the default.** All five scenes and Flux use the same amber and barrel curve as the terminal.
+Kicks, drops, automatic cuts and palette changes keep the screen amber until you opt into colour.
+
+Press **M** once for **Bleed**. As the music builds, colour breaks through and the glass gradually flattens.
+A returning kick can briefly fill the screen with colour. Press **M** again for **Unleashed**, a flat,
+full-colour image. A third press returns to Phosphor. **0** gets you straight back to amber from either mode.
+
+The full-window visualizer and Night Drive remember their modes separately for this session.
+To start in colour, pass `--color-mode bleed` or `--color-mode unleashed` when launching the app.
+For example, `bliksem --system --flux --color-mode bleed` starts Flux with reactive colour.
+With `--night-drive`, the option applies to the sky. The terminal always stays amber.
 
 | Key | While visuals are showing |
 |---|---|
@@ -165,15 +175,16 @@ Every live session starts with a new combination of proportions, speed, beam pos
 | A | Switch between automatic cuts and holding this scene |
 | I | Cycle Drift, Drive and Peak |
 | P | Toggle Potato mode |
-| M | Cycle Bleed, Unleashed and Phosphor |
-| C | Cycle palettes |
+| M | Cycle Phosphor → Bleed → Unleashed → Phosphor |
+| 0 | Return to amber immediately |
+| C | Cycle palettes without changing the colour mode |
 | [ or ] | Adjust visual delay in 20 ms steps, up to 400 ms |
 
 The default build includes the optional `subphase` Cargo feature. Build with `cargo build --no-default-features` to leave it out.
 The bundled crate in `plugins/subphase` renders through the existing wgpu device. The GPU resources and output monitor live only while their views are open. BLIKSEM keeps the look in memory when you return to the radio.
 
 Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
-`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. Snapshots use a fixed seed for repeatability. Try `--seed 303`, `--seed 808` or `--seed 909` (default) at the same time to compare variations. For snapshots, `--color-mode` accepts `bleed`, `phosphor` or `unleashed`.
+`cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. Snapshots use a fixed seed for repeatability. Try `--seed 303`, `--seed 808` or `--seed 909` (default) at the same time to compare variations. Snapshots use the same `--color-mode` setting as live visuals. Both `phosphor` and `amber` select the default.
 
 ## Night Drive
 
@@ -183,7 +194,7 @@ Press `N` or click `[ N NIGHT DRIVE ]` above Now Playing. Each channel has its o
 The road follows the estimated BPM and the lights pulse with the music. Click `[ FREEZE ]` to hold
 the scenery while the music and spectrum keep going.
 
-**Night Drive starts in Phosphor.** The entire CRT stays amber through every beat and drop. Press **M** or click **[M PHOSPHOR]** to cycle the sky through Bleed, Unleashed and back to Phosphor. Only the sky can take on colour. Your choice stays separate from full-window visuals and resets on launch.
+**Night Drive starts in Phosphor.** The entire CRT stays amber through every beat and drop. Press **M** or click **[M PHOSPHOR]** to cycle the sky through Bleed, Unleashed and back to Phosphor. Press **0** to restore amber. Only the sky can take on colour. The terminal bends the sky and city together in every mode.
 
 **B** switches between the live sky and the [original moon](docs/night-drive.png). **C** changes the palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
 

@@ -6,6 +6,7 @@
 //!   bliksem mark [what you heard]            note this moment in the log
 //!   bliksem --check-update                   check GitHub without starting the player
 //!   bliksem --system                         system playback visualizer, no radio or listen key
+//!   --color-mode phosphor|bleed|unleashed    start in amber by default, M cycles, 0 restores amber
 //!   --flux                                   continuous fluid visualizer (G)
 //!   --potato                                 reduce visualizer resolution, layers and redraw rate
 //!   bliksem --demo                           fake data and fake meters, never connects
@@ -87,7 +88,7 @@ fn grid_size(size: (f32, f32), zoom: f32) -> (usize, usize) {
 /// Which cell a mouse position lands on: the same bend as the shader, so clicks hit what you see on the curve.
 fn cell_at(pos: (f32, f32), size: (f32, f32), zoom: f32) -> Option<(usize, usize)> {
     let uv = (pos.0 / size.0 * 2.0 - 1.0, pos.1 / size.1 * 2.0 - 1.0);
-    let bend = 1.0 + 0.045 * (uv.0 * uv.0 + uv.1 * uv.1);
+    let bend = 1.0 + crt::CURVE * (uv.0 * uv.0 + uv.1 * uv.1);
     let flat = ((uv.0 * bend + 1.0) * 0.5 * size.0 - 18.0, (uv.1 * bend + 1.0) * 0.5 * size.1 - 30.0);
     if flat.0 < 0.0 || flat.1 < 0.0 {
         return None;
@@ -334,8 +335,8 @@ impl Player {
                     if repeat && matches!(k.as_str(), "m" | "c" | "r" | "a" | "i" | "p" | "g") {
                         return true;
                     }
-                    // M belongs to the road's own colour control.
-                    if k != "m" && sky.key(&k) {live.window.request_redraw(); return true;}
+                    // The road owns its colour choice independently of the full show.
+                    if !matches!(k.as_str(), "m" | "0") && sky.key(&k) {live.window.request_redraw(); return true;}
                 }
             }
             let source = match key {
@@ -809,6 +810,17 @@ fn main() {
         },
         _ => {}
     }
+    #[cfg(feature = "subphase")]
+    let mode = match arg("--color-mode").as_deref() {
+        None if !flag("--color-mode") => None,
+        Some("phosphor" | "amber") => Some(subphase::ColorMode::Phosphor),
+        Some("bleed") => Some(subphase::ColorMode::Bleed),
+        Some("unleashed") => Some(subphase::ColorMode::Unleashed),
+        _ => {
+            eprintln!("--color-mode expects phosphor (amber), bleed or unleashed");
+            std::process::exit(2);
+        }
+    };
     let standalone = flag("--system");
     if standalone {
         if !cfg!(all(feature = "subphase", any(target_os = "linux", target_os = "macos"))) {
@@ -894,16 +906,6 @@ fn main() {
         if flag("--subphase") || flag("--flux") || (flag("--night-drive") && !flag("--classic-sky")) {
             let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
             let scene = num("--scene", 1.0).clamp(1., 5.) as usize - 1;
-            let mode = match arg("--color-mode").as_deref() {
-                None => None,
-                Some("bleed") => Some(subphase::ColorMode::Bleed),
-                Some("phosphor") => Some(subphase::ColorMode::Phosphor),
-                Some("unleashed") => Some(subphase::ColorMode::Unleashed),
-                _ => {
-                    eprintln!("--color-mode expects bleed, phosphor or unleashed");
-                    std::process::exit(2);
-                }
-            };
             let t = num("--t", 1.0);
             let pixels = if flag("--night-drive") {
                 let view = crt::View { size, scale, zoom: num("--zoom", 1.0) };
@@ -962,7 +964,10 @@ fn main() {
     opened.stream_override = arg("--stream");
     opened.drive.active = flag("--night-drive");
     #[cfg(feature = "subphase")]
-    { opened.drive.classic = flag("--classic-sky"); }
+    {
+        opened.drive.classic = flag("--classic-sky");
+        if opened.drive.active { opened.drive.sky_colour = mode; }
+    }
     if word.as_deref() == Some("window") {
         opened.opens = opened.click_opens(how.as_deref().unwrap_or_default());
     }
@@ -976,8 +981,9 @@ fn main() {
         boot_fb: vec![],
         standalone,
         #[cfg(feature = "subphase")]
-        last_show: (flag("--potato") || flag("--flux")).then(|| {
+        last_show: (flag("--potato") || flag("--flux") || mode.is_some()).then(|| {
             let mut show = subphase::Show::default();
+            if !flag("--night-drive") { show.set_mode(mode.unwrap_or_default()); }
             show.set_potato(flag("--potato"));
             show.set_flux(flag("--flux"));
             show
