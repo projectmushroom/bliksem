@@ -16,6 +16,7 @@ same phosphor at a different brightness. Album art gets pixelated and turned amb
 
 [Visualize desktop audio](#visualizer-only) from a browser, music player or live set on Linux or macOS 14.2 and later. No account needed.
 Visuals start in amber. Press **M** for [colour](#colour-and-movement), **0** to restore amber, **G** for [Flux](#flux), **P** for Potato mode or **U** to [check for updates](#updates).
+The source build adds [four stage scenes and Shuffle](#stage-scenes-and-shuffle). Press **X** to let the music run the set.
 
 Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
@@ -160,11 +161,35 @@ On **macOS 14.2 or later**, BLIKSEM creates a private [Core Audio tap](https://d
 
 On **Linux**, both system paths use the [same audio tools](#standalone-linux). Everything mixed into the selected output counts, including notifications. BLIKSEM requests only playback monitors. It never selects a microphone, records audio to disk or changes your routing.
 
+### Stage scenes and Shuffle
+
+The source build adds four scenes to the original five. Try the silent demo below. It opens on Monolith, then plays Canopy, Faultline and Braid on the first three bass returns. Leave out `--seed 9` for a new performance.
+
+```sh
+cargo run --release -- --demo --shuffle --scene 6 --seed 9
+```
+
+| 6 · Monolith in Phosphor | 7 · Canopy in Phosphor |
+|---|---|
+| ![Rotating amber slabs above a rippled reflection](docs/monolith.png) | ![Suspended light bars casting intersecting beams through amber haze](docs/canopy.png) |
+| Kicks separate a stack of rotating slabs. Light runs down the edges and across the floor. | Suspended light bars tilt in waves. Each kick travels through the banks of beams to their landing spots. |
+| **8 · Faultline in Bleed** | **9 · Braid in Unleashed** |
+| ![A violet and cyan rift opening between amber ridges](docs/faultline.png) | ![A luminous cable weaving over and under itself in five loops](docs/braid.png) |
+| The last 2.5 seconds of sound rise into ridges. Bass lifts the peaks and highs roughen the slopes. | A cable threads through itself in three or five loops. Pulses chase along its winding surface. |
+
+Auto can revisit a scene and keeps the same proportions and speed for the session. Press **X** or click **[X SHUFFLE]** to start a set from the current scene. Shuffle plays all nine scenes once before starting another set. It varies the patterns, geometry and palettes while keeping your colour mode, intensity, delay and Potato setting.
+
+- On a steady beat, Shuffle changes scenes on an estimated downbeat after 32 or 64 kicks. A bass return can bring the change forward after eight kicks. The new scene opens over one beat.
+- **R** skips ahead immediately. **1–9** pick a scene and count it as played. Press **A** to hold the scene and pattern, then press it again to resume. **X** switches Shuffle off.
+- **G** suspends the set for continuous Flux. Press **G** again to return. The same controls work in Night Drive’s live sky.
+
+Use `bliksem --system --shuffle` for desktop audio or `bliksem --demo --night-drive --shuffle` for the sky. A launch with `--shuffle` picks a random opener unless you specify `--scene 1` through `--scene 9`. Add `--color-mode bleed` to let colour through on the builds and drops. The default stays amber.
+
 ### Flux
 
 Press **G** in the visualizer or Night Drive’s live sky. Flux keeps a fluid simulation running for as long as you leave it on. Two dyes travel in the current. Kicks spin up vortices, bass moves the broader wakes and the highs feed fine jets. The current also steers the jets, so an earlier kick can change the path of a later one. Breakdowns leave the field intact. There are no automatic scene cuts or bar resets.
 
-**R** starts a fresh fluid field. **G** returns to the previous scene and **1–5** select a scene directly. **M** and **P** still control colour and Potato mode. Night Drive starts in pure amber.
+**R** starts a fresh fluid field. **G** returns to the previous scene and **1–9** select a scene directly. **M** and **P** still control colour and Potato mode. Night Drive starts in pure amber.
 
 Try `bliksem --demo --flux` for a silent demo. Add `--night-drive` to put Flux in the sky.
 Reproduce the Flux screenshot above with this command.
@@ -183,7 +208,7 @@ Every live session starts with a new combination of proportions, speed, beam pos
 
 ### Colour and movement
 
-**Phosphor is the default.** All five scenes and Flux use the same amber and barrel curve as the terminal.
+**Phosphor is the default.** All nine scenes and Flux use the same amber and barrel curve as the terminal.
 Kicks, drops, automatic cuts and palette changes keep the screen amber until you opt into colour.
 
 Press **M** once for **Bleed**. As the music builds, colour breaks through and the glass gradually flattens.
@@ -197,10 +222,13 @@ With `--night-drive`, the option applies to the sky. The terminal always stays a
 
 | Key | While visuals are showing |
 |---|---|
-| 1–5 or ← → | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
+| 1–5 | Pick Eclipse, Slipstream, Acid Bloom, Silk or Reactor |
+| 6–9 | Pick Monolith, Canopy, Faultline or Braid |
+| ← or → | Step through all nine scenes |
+| X | Toggle a shuffled set of performances |
 | G | Toggle Flux |
 | U | Check for updates in a live session. Press again at the install prompt to restart |
-| R | Shuffle the scene, geometry and palette, or restart Flux |
+| R | Mix a new scene, skip ahead in Shuffle or restart Flux |
 | A | Switch between automatic cuts and holding this scene |
 | I | Cycle Drift, Drive and Peak |
 | P | Toggle Potato mode |
@@ -214,6 +242,7 @@ The bundled crate in `plugins/subphase` renders through the existing wgpu device
 
 Run `cargo run --release -- --demo --subphase` for the silent demo. The first bass drop arrives about seven seconds in. To check a scene without a window, use
 `cargo run --release -- --subphase --scene 3 --snap /tmp/bloom.png --scale 1 --t 7.2`. Snapshots use a fixed seed for repeatability. Try `--seed 303`, `--seed 808` or `--seed 909` (default) at the same time to compare variations. Snapshots use the same `--color-mode` setting as live visuals. Both `phosphor` and `amber` select the default.
+With `--shuffle`, snapshots replay the audio cues from the start to select the scene at `--t`.
 
 ## Night Drive
 
@@ -225,7 +254,7 @@ the scenery while the music and spectrum keep going.
 
 **Night Drive starts in Phosphor.** The entire CRT stays amber through every beat and drop. Press **M** or click **[M PHOSPHOR]** to cycle the sky through Bleed, Unleashed and back to Phosphor. Press **0** to restore amber. Only the sky can take on colour. The terminal bends the sky and city together in every mode.
 
-**B** switches between the live sky and the [original moon](docs/night-drive.png). **C** changes the palette and **1–5** select scenes. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
+**B** switches between the live sky and the [original moon](docs/night-drive.png). **C** changes the palette, **1–9** select scenes and **X** toggles Shuffle. **V** expands the show and returns to the road. **N** from a full-window show takes you to Night Drive in the player. System-only launches stay dedicated to desktop audio.
 
 Use `←` and `→` to read what's playing on other channels. Browsing uses DI's on-air data and leaves
 your stream and rewind buffer alone. Press `Enter` or click the sign to take the exit. Changing

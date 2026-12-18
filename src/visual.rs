@@ -98,13 +98,13 @@ impl Visual {
 
     fn controls(&self) -> &'static str {
         if self.standalone {
-            "[O OUT] [G FLUX] [M COLOR] [C PAL] [F FULL] [Q QUIT]"
+            "[O OUT] [G FLUX] [X SHUFFLE] [M COLOR] [C PAL] [F FULL] [Q QUIT]"
         } else if self.system() {
-            "[S DI] [O OUT] [G FLUX] [M COLOR] [C PAL] [V BACK]"
+            "[S DI] [O OUT] [G FLUX] [X SHUFFLE] [M COLOR] [C PAL] [V BACK]"
         } else if cfg!(any(target_os = "linux", target_os = "macos")) {
-            "[S SYS] [G FLUX] [M COLOR] [C PAL] [F FULL] [V BACK]"
+            "[S SYS] [G FLUX] [X SHUFFLE] [M COLOR] [C PAL] [F FULL] [V BACK]"
         } else {
-            "[R MIX] [G FLUX] [M COLOR] [C PAL] [F FULL] [V BACK]"
+            "[R MIX] [G FLUX] [X SHUFFLE] [M COLOR] [C PAL] [F FULL] [V BACK]"
         }
     }
 
@@ -252,14 +252,14 @@ impl Visual {
         } else if self.help {
             Some([
                 if self.show.flux() {
-                    "G BACK  1-5 SCENE  R FLOW  I DRIVE  M COLOR  0 AMBER"
+                    "G BACK  1-9 SCENE  R FLOW  X SHUFFLE  M COLOR  0 AMBER"
                 } else {
-                    "G FLUX 1-5 PICK R MIX A AUTO I DRIVE M COLOR 0 AMBER"
+                    "G FLUX  1-9 SCENE  R MIX  X SHUFFLE  A AUTO/HOLD  M COLOR  0 AMBER"
                 },
                 if app.demo {
-                    "C PAL  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS"
+                    "I DRIVE  C PAL  F FULL  P POTATO  [ ] DELAY  ESC EXIT  ? KEYS"
                 } else {
-                    "U UPDATE  C PAL  F FULL  P POTATO  [ ] DELAY  ? BACK"
+                    "U UPDATE  I DRIVE  C PAL  F FULL  P POTATO  [ ] DELAY  ? BACK"
                 },
             ])
         } else {
@@ -289,7 +289,7 @@ pub struct Sky {
 }
 impl Sky {
     fn size(show: &Show) -> [u32; 2] {
-        if show.frame().potato {
+        if show.potato() {
             [480, 160]
         } else {
             [1152, 384]
@@ -386,7 +386,7 @@ impl Sky {
         crate::crt::SkyLayer {
             texture: &self.view,
             colour: mode != ColorMode::Phosphor,
-            potato: self.show.frame().potato,
+            potato: self.show.potato(),
         }
     }
 }
@@ -413,23 +413,35 @@ pub fn push_demo(meter: &Meter, tick: u64) {
     meter.push_samples(&samples, 44100);
 }
 
+pub fn start_show(scene: usize, mode: ColorMode, snapshot: bool) -> Show {
+    let mut show = crate::arg("--seed")
+        .and_then(|s| s.parse().ok())
+        .or(snapshot.then_some(909))
+        .map(Show::seeded)
+        .unwrap_or_default();
+    let shuffle = crate::flag("--shuffle");
+    show.set_potato(crate::flag("--potato"));
+    if shuffle && !crate::flag("--scene") {
+        show.select_random();
+    } else {
+        show.select(scene);
+    }
+    show.set_mode(mode);
+    show.automatic = !snapshot;
+    show.set_shuffle(shuffle);
+    show.set_flux(crate::flag("--flux"));
+    show
+}
+
 pub fn demo_at(t: f32, scene: usize, mode: ColorMode) -> Show {
     let meter = Meter::default();
-    let mut show = Show::seeded(
-        crate::arg("--seed")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(909),
-    );
-    show.set_potato(crate::flag("--potato"));
-    show.select(scene);
-    show.set_flux(crate::flag("--flux"));
-    show.set_mode(mode);
-    show.automatic = false;
+    let mut show = start_show(scene, mode, true);
     let mut cursor = 0;
     let mut samples = Vec::new();
     let end = (t * 20.).round() as u64;
     // A fluid capture needs its whole history from the first tick.
-    let start = if show.flux() {
+    // Shuffle also needs the earlier cues to replay the same performance.
+    let start = if show.flux() || show.shuffling() {
         0
     } else {
         end.saturating_sub(320)
@@ -503,6 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_and_last_control_are_clickable_at_small_and_large_sizes() {
+        pollster::block_on(crate::crt::render_offscreen(
+            300,
+            200,
+            |crt, format, _, _| {
+                let mut v = Visual::new(crt, format, Show::default(), Source::Radio, false);
+                for width in [480, 900, 1800] {
+                    let line = v.controls();
+                    let scale = width as f32 / 900.;
+                    let at = |label| {
+                        let col = line.find(label).unwrap() as f32 + 1.5;
+                        let offset = (col - line.len() as f32 * 0.5) * 12.;
+                        v.shortcut_at(
+                            [width, 400],
+                            [width as f32 * 0.5 + offset * scale, 400. - 23. * scale],
+                        )
+                    };
+                    assert_eq!(at("[X SHUFFLE]"), Some('X'));
+                    assert_eq!(at("[V BACK]"), Some('V'));
+                }
+                assert!(v.key(Key::Character("X")));
+                assert!(v.show.shuffling());
+                assert!(v.key(Key::Character("x")));
+                assert!(!v.show.shuffling());
+            },
+        ));
+    }
+
+    #[test]
     fn core_audio_mono_planar_and_interleaved_buffers() {
         let left = [0.25, 0.75, -0.5];
         let right = [-0.25, 0.25, 0.0];
@@ -544,6 +585,28 @@ mod tests {
         }
         let a = show.frame().audio;
         assert!(a.live && a.bpm.abs_diff(130) <= 1 && a.beats >= 16, "{a:?}");
+    }
+
+    #[test]
+    fn documented_demo_visits_all_four_stage_scenes_on_bass_returns() {
+        let meter = Meter::default();
+        let (mut cursor, mut scratch) = (0, Vec::new());
+        let mut show = Show::seeded(9);
+        show.key("6");
+        show.key("x");
+        let mut order = vec![show.frame().scene];
+        for tick in 0..38 * 20 {
+            push_demo(&meter, tick);
+            let rate = meter.fresh(&mut cursor, &mut scratch);
+            show.feed(rate, scratch.iter().map(|(l, r)| (l + r) * 0.5));
+            let frame = show.advance(0.05);
+            assert_eq!(frame.color_amount(), 0.);
+            if order.last() != Some(&frame.scene) {
+                assert!(frame.audio.drop > 0.75);
+                order.push(frame.scene);
+            }
+        }
+        assert_eq!(order, [5, 6, 7, 8]);
     }
 
     #[test]
@@ -607,7 +670,9 @@ mod tests {
     fn drops_and_scene_changes_stay_amber_until_the_user_opts_in() {
         use ColorMode::*;
         let mut show = Show::seeded(909);
-        for key in ["1", "2", "3", "4", "5", "r", "c", "p", "g"] {
+        for key in [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "x", "r", "c", "p", "g",
+        ] {
             assert!(show.key(key));
             let frame = show.demo(0.05);
             assert_eq!(frame.mode, Phosphor);
@@ -627,6 +692,57 @@ mod tests {
         };
         assert!(pixels.as_chunks::<4>().0.iter().all(amber));
         assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 120));
+    }
+
+    #[test]
+    fn stage_scenes_draw_in_both_qualities_and_clear_colour_immediately() {
+        pollster::block_on(crate::crt::render_offscreen(
+            512,
+            320,
+            |crt, format, _, target| {
+                let mut renderer = Renderer::with_curvature(&crt.device, format, crate::crt::CURVE);
+                let mut show = demo_at(7.55, 5, ColorMode::Phosphor);
+                for potato in [false, true] {
+                    show.set_potato(potato);
+                    for scene in 5..subphase::SCENES.len() {
+                        show.select(scene);
+                        for mode in [ColorMode::Unleashed, ColorMode::Phosphor] {
+                            if mode == ColorMode::Phosphor {
+                                assert!(show.key("0"));
+                            } else {
+                                show.set_mode(mode);
+                            }
+                            let mut encoder =
+                                crt.device.create_command_encoder(&Default::default());
+                            renderer.draw(
+                                &crt.queue,
+                                &mut encoder,
+                                target,
+                                [512, 320],
+                                show.frame(),
+                                None,
+                            );
+                            let bytes = crt.read_back(target.texture(), encoder).unwrap();
+                            let pixels = bytes.as_chunks::<4>().0;
+                            let label = subphase::SCENES[scene];
+                            if mode == ColorMode::Phosphor {
+                                assert!(pixels.iter().all(amber), "{label} leaked colour");
+                                assert!(
+                                    pixels.iter().filter(|p| p[0] > 100).count() > 200,
+                                    "{label} too dark"
+                                );
+                            } else {
+                                assert!(
+                                    pixels.iter().filter(|p| p[2] > 90 && p[2] > p[0]).count()
+                                        > 200,
+                                    "{label} missing blue"
+                                );
+                            }
+                        }
+                    }
+                }
+            },
+        ));
     }
 
     #[test]

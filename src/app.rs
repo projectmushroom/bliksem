@@ -329,6 +329,8 @@ pub enum Action {
     Sky,
     #[cfg(feature = "subphase")]
     SkyMode,
+    #[cfg(feature = "subphase")]
+    SkyShuffle,
     Freeze,
     Browse(i32),
     TakeExit(i64, i64),
@@ -1256,6 +1258,8 @@ impl App {
             Action::Sky => self.drive.classic = !self.drive.classic,
             #[cfg(feature = "subphase")]
             Action::SkyMode => self.drive.cycle_sky_mode(),
+            #[cfg(feature = "subphase")]
+            Action::SkyShuffle => self.drive.toggle_shuffle = !self.drive.toggle_shuffle,
             Action::NightDrive => {
                 self.drive.active = !self.drive.active;
                 self.drive.exit = None;
