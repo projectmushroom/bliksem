@@ -16,7 +16,7 @@ same phosphor at a different brightness. Album art gets pixelated and turned amb
 
 [Visualize desktop audio](#visualizer-only) from a browser, music player or live set on Linux or macOS 14.2 and later. No account needed.
 Visuals start in amber. Press **M** for [colour](#colour-and-movement), **0** to restore amber, **G** for [Flux](#flux), **P** for Potato mode or **U** to [check for updates](#updates).
-The source build adds [four stage scenes and Shuffle](#stage-scenes-and-shuffle). Press **X** to let the music run the set.
+Press **X** to [shuffle all nine scenes](#stage-scenes-and-shuffle) in time with the music.
 
 Radio playback needs a DI.fm premium listen key. DI allows one stream per key and the newest connection wins, so another device on
 your key will kick this one. BLIKSEM reconnects once, then tells you, rather than starting a fight it can't win.
@@ -29,17 +29,19 @@ your key will kick this one. BLIKSEM reconnects once, then tells you, rather tha
 
 ## Install
 
-**New in [0.7.0](https://github.com/projectmushroom/bliksem/releases/tag/v0.7.0)** — Subphase reacts to the radio or your desktop audio. Run Flux for a continuous fluid simulation, put the visuals behind the skyline in Night Drive, or switch on Potato mode for a lighter load. Everything starts in amber.
+**New in [0.8.0](https://github.com/projectmushroom/bliksem/releases/tag/v0.8.0)** — Press **6–9** for Monolith, Canopy, Faultline and Braid. Press **X** to shuffle all nine scenes on downbeats and bass returns. Visuals still start in amber.
 
-| Platform | Get BLIKSEM 0.7.0 |
+| Platform | Get BLIKSEM 0.8.0 |
 |---|---|
-| Mac, Apple Silicon and Intel | [Universal DMG](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0.dmg) |
-| Linux, x86_64 and aarch64 | [Player and Omarchy plugin archive](https://github.com/projectmushroom/bliksem/releases/download/v0.7.0/BLIKSEM-0.7.0-omarchy.tar.gz) |
+| Mac, Apple Silicon and Intel | [Universal DMG](https://github.com/projectmushroom/bliksem/releases/download/v0.8.0/BLIKSEM-0.8.0.dmg) |
+| Linux, x86_64 and aarch64 | [Player and Omarchy plugin archive](https://github.com/projectmushroom/bliksem/releases/download/v0.8.0/BLIKSEM-0.8.0-omarchy.tar.gz) |
 | Omarchy bar | [Install the plugin](#omarchy-bar-plugin) |
+
+**Already on 0.7.0?** [Update in the app](#updates) from the version button in the radio or press **U** during visuals.
 
 **Upgrading from 0.6.0?** Quit the old player first. On Mac, replace the app in Applications. On Omarchy,
 run `omarchy plugin update projectmushroom.bliksem`. For a standalone Linux copy, replace the executable.
-Your saved key and library stay in place. From 0.7.0, both platforms can [update directly from GitHub](#updates).
+Your saved key and library stay in place.
 
 ### Mac
 
@@ -81,7 +83,7 @@ from the folder containing the download. This installs a separate copy under you
 ```sh
 mkdir -p "$HOME/.local/bin" &&
   player=$(mktemp "$HOME/.local/bin/bliksem-subphase.XXXXXXXX") &&
-  tar -xOzf BLIKSEM-0.7.0-omarchy.tar.gz "./bin/$(uname -m)/bliksem" > "$player" &&
+  tar -xOzf BLIKSEM-0.8.0-omarchy.tar.gz "./bin/$(uname -m)/bliksem" > "$player" &&
   chmod 755 "$player" &&
   mv "$player" "$HOME/.local/bin/bliksem-subphase" &&
   "$HOME/.local/bin/bliksem-subphase" --system --flux
@@ -163,10 +165,10 @@ On **Linux**, both system paths use the [same audio tools](#standalone-linux). E
 
 ### Stage scenes and Shuffle
 
-The source build adds four scenes to the original five. Try the silent demo below. It opens on Monolith, then plays Canopy, Faultline and Braid on the first three bass returns. Leave out `--seed 9` for a new performance.
+This silent demo opens on Monolith, then plays Canopy, Faultline and Braid on the first three bass returns. Leave out `--seed 9` for a new performance.
 
 ```sh
-cargo run --release -- --demo --shuffle --scene 6 --seed 9
+bliksem --demo --shuffle --scene 6 --seed 9
 ```
 
 | 6 · Monolith in Phosphor | 7 · Canopy in Phosphor |
@@ -348,7 +350,7 @@ the previous version stays beside it in a hidden `.BLIKSEM-backup.*` folder.
 ## Releases
 
 Pull requests and main builds run tests on Mac and both Linux architectures. To build a local universal DMG,
-run `packaging/mac/dmg.sh 0.7.0` with the version in Cargo.toml. The script tests the updater against that image.
+run `packaging/mac/dmg.sh 0.8.0` with the version in Cargo.toml. The script tests the updater against that image.
 
 Pushing a matching `vX.Y.Z` tag runs the same checks, builds the universal DMG and both native Omarchy players,
 then publishes the DMG and plugin archive on GitHub. `packaging/mac/release.sh X.Y.Z` creates and pushes that tag.
